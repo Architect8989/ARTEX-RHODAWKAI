@@ -71,6 +71,13 @@ type TaskDTO struct {
 	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
 	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; off by default, editable mid-run
+	// Scope authority (PR8): the bound compiled manifest (scope_manifests) XOR
+	// the recorded operator opt-out; both empty = legacy unscoped task.
+	ScopeManifestID   string `json:"scope_manifest_id,omitempty"`
+	ScopeOptOut       bool   `json:"scope_opt_out,omitempty"`
+	ScopeOptOutReason string `json:"scope_opt_out_reason,omitempty"`
+	ScopeOptOutBy     string `json:"scope_opt_out_by,omitempty"`
+	ScopeOptOutAt     string `json:"scope_opt_out_at,omitempty"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -182,7 +189,20 @@ func taskDTO(t *Task, status string) TaskDTO {
 		PlanQuietMode:       t.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
 		Turbo:               t.turbo.Load(),
+		ScopeManifestID:     t.ScopeManifestID,
+		ScopeOptOut:         t.ScopeOptOut,
+		ScopeOptOutReason:   t.ScopeOptOutReason,
+		ScopeOptOutBy:       t.ScopeOptOutBy,
+		ScopeOptOutAt:       unixOrEmpty(t.ScopeOptOutAt),
 	}
+}
+
+// unixOrEmpty renders a unix timestamp as RFC3339, or "" when unset (0).
+func unixOrEmpty(unix int64) string {
+	if unix == 0 {
+		return ""
+	}
+	return rfc3339(time.Unix(unix, 0))
 }
 
 // completedRFC renders a unix completion time as RFC3339, or "" when unset (0).

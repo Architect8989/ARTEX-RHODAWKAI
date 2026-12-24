@@ -17,6 +17,9 @@ const (
 
 // updateTaskMetadata changes list-only task metadata. It intentionally does not
 // touch lifecycle state, scheduling, or the task's immutable description/goal.
+// PR8: it also accepts the scope-authority fragment (scope_manifest_id /
+// scope_opt_out + scope_opt_out_reason) — a patch that binds a manifest has
+// verified the staged artifact's SHA-256 before the store is ever reached.
 func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if _, ok := s.m.Task(taskID); !ok {
@@ -30,6 +33,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		PlanQuietMode *bool   `json:"plan_quiet_mode"`
 		TargetGate    *bool   `json:"target_gate"`
 		Turbo         *bool   `json:"turbo"`
+		taskScopePatchReq
 	}
 	if err := decode(w, r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -40,10 +44,12 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil {
-		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate or turbo must be provided")
+	hasScopePatch := request.taskScopePatchReq != taskScopePatchReq{}
+	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil && !hasScopePatch {
+		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate, turbo or the scope authority fields must be provided")
 		return
 	}
+	var patch db.TaskPatch
 	if request.Name != nil {
 		name := strings.TrimSpace(*request.Name)
 		if name == "" {
@@ -56,13 +62,33 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Name = &name
 	}
-	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate, Turbo: request.Turbo}
+	patch = db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate, Turbo: request.Turbo}
 	if patch.TargetGate != nil || patch.Turbo != nil {
 		patch.ChangedBy = s.approver(r)
 		patch.ClientIP = clientIP(r, s.trustedProxies)
 	}
+	// PR8: the scope-authority fragment. Verify before persisting: unknown
+	// manifest → 404, staged hash mismatch → 502 SCOPE_COMPILER_TAMPERED.
+	if hasScopePatch {
+		scopePatch := request.taskScopePatchReq
+		scopePatch.ScopeOptOutReason = normalizeScopeOptOutReasonPatch(scopePatch)
+		resolved, ok := s.scopePatchAuthority(w, r, &scopePatch)
+		if !ok {
+			return
+		}
+		if resolved != nil {
+			patch.ScopeManifestID = resolved.ScopeManifestID
+			patch.ScopeOptOut = resolved.ScopeOptOut
+			patch.ScopeOptOutReason = resolved.ScopeOptOutReason
+			patch.ChangedBy = s.approver(r)
+		}
+	}
 	task, err := s.m.UpdateTaskMetadata(taskID, patch)
 	if err != nil {
+		if errors.Is(err, db.ErrScopeOptOutRequiresReason) || errors.Is(err, db.ErrScopeBindingConflict) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -71,4 +97,21 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, taskDTO(task, s.resolvedTaskStatus(task)))
+}
+
+// normalizeScopeOptOutReasonPatch keeps the reason and the opt-out flag in
+// sync: scope_opt_out=true always carries the provided (validated non-empty)
+// reason; scope_opt_out=false clears it.
+func normalizeScopeOptOutReasonPatch(req taskScopePatchReq) *string {
+	if req.ScopeOptOut != nil {
+		if *req.ScopeOptOut {
+			if req.ScopeOptOutReason != nil {
+				return req.ScopeOptOutReason
+			}
+			return nil
+		}
+		reason := ""
+		return &reason
+	}
+	return req.ScopeOptOutReason
 }

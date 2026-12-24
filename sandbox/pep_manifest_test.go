@@ -7,6 +7,7 @@ package sandbox
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -226,11 +227,11 @@ func TestVerifyManifestFileRefusesMissingHashField(t *testing.T) {
 func TestStageTaskPEPManifestReuseStableHash(t *testing.T) {
 	root := t.TempDir()
 	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
-	sha1, err := b.stageTaskPEPManifest("42", []string{"xxx.com"}, nil, nil)
+	sha1, err := b.stageTaskPEPManifest("42", []string{"xxx.com"}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha2, err := b.stageTaskPEPManifest("42", []string{"xxx.com"}, nil, nil)
+	sha2, err := b.stageTaskPEPManifest("42", []string{"xxx.com"}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ func TestStageTaskPEPManifestReuseStableHash(t *testing.T) {
 	if fi.Mode().Perm() != 0o644 {
 		t.Fatalf("staged manifest mode = %v, want 0644 (container-readable)", fi.Mode().Perm())
 	}
-	sha3, err := b.stageTaskPEPManifest("42", []string{"yyy.com"}, nil, nil)
+	sha3, err := b.stageTaskPEPManifest("42", []string{"yyy.com"}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,11 +257,228 @@ func TestStageTaskPEPManifestReuseStableHash(t *testing.T) {
 	if err := os.WriteFile(manifestPath, []byte("{\"tampered\":true}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sha4, err := b.stageTaskPEPManifest("42", []string{"yyy.com"}, nil, nil)
+	sha4, err := b.stageTaskPEPManifest("42", []string{"yyy.com"}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sha4 != sha3 {
 		t.Fatalf("tampered staging was not regenerated: %s != %s", sha4, sha3)
+	}
+}
+
+// ── PR9: bound compiled manifests ───────────────────────────────────────────
+
+// sealedTestManifest builds a deterministic compiled manifest (pinned
+// generated_at) and returns its canonical staged bytes + SHA-256, the exact
+// shape POST /api/scope/compile persists and a task binds to.
+func sealedTestManifest(t *testing.T, handle string, allow []string, excludes ...string) ([]byte, string) {
+	t.Helper()
+	patterns := append([]string{}, allow...)
+	deny := make([]DenyRule, 0, len(excludes))
+	for _, e := range excludes {
+		deny = append(deny, DenyRule{Kind: "exact_domain", Pattern: e})
+	}
+	m, err := BuildCompiledScopeManifest(ScopeManifestInput{
+		Handle:       handle,
+		AuthMode:     "keyless_public",
+		Sources:      []string{"scope-compiler-test"},
+		ScopeDomains: patterns,
+		DenyRules:    deny,
+		MaxRPS:       5,
+		GeneratedAt:  "2026-12-24T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := m.MarshalCompact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw, m.ManifestSHA256
+}
+
+// TestStageTaskPEPManifestSealedVerbatimPreservesHash: staging a bound
+// manifest with no extra overlay exclusions writes the sealed bytes VERBATIM
+// (byte-identical, same manifest_sha256) and the vendored Python contract
+// loads the staged file with require_valid_hash=True.
+func TestStageTaskPEPManifestSealedVerbatimPreservesHash(t *testing.T) {
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	raw, boundSHA := sealedTestManifest(t, "acme-corp", []string{"*.acme.example", "api.acme.example"}, "vault.acme.example")
+	sha, err := b.stageTaskPEPManifest("9", []string{"*.acme.example"}, nil, nil, &SealedScopeManifest{Bytes: raw, SHA256: boundSHA})
+	if err != nil {
+		t.Fatalf("stage sealed manifest: %v", err)
+	}
+	if sha != boundSHA {
+		t.Fatalf("staged hash %s != bound hash %s (verbatim staging must preserve it)", sha, boundSHA)
+	}
+	staged, err := os.ReadFile(filepath.Join(b.localPEPDir("9"), PEPManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(staged, raw) {
+		t.Fatal("verbatim staging changed the sealed bytes")
+	}
+	if fi, err := os.Stat(filepath.Join(b.localPEPDir("9"), PEPManifestFile)); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("staged manifest mode = %v, want 0644", fi.Mode().Perm())
+	}
+	// Reuse: the same binding restages nothing (stable hash).
+	sha2, err := b.stageTaskPEPManifest("9", []string{"*.acme.example"}, nil, nil, &SealedScopeManifest{Bytes: raw, SHA256: boundSHA})
+	if err != nil || sha2 != boundSHA {
+		t.Fatalf("reuse restaged or changed the hash: sha2=%s err=%v", sha2, err)
+	}
+	// The vendored Python contract accepts the staged file, byte-for-byte.
+	pySHA, err := runPythonScopeCheck(t, filepath.Join(b.localPEPDir("9"), PEPManifestFile))
+	if err != nil {
+		t.Fatalf("python CompiledScopeManifest.load rejected the sealed manifest: %v", err)
+	}
+	if pySHA != boundSHA {
+		t.Fatalf("python hash %s != bound %s", pySHA, boundSHA)
+	}
+}
+
+// TestStageTaskPEPManifestSealedTamperFailsClosed: one flipped byte in the
+// sealed bytes, or a hash field that disagrees with the bytes, must refuse to
+// stage anything — the PEP/worker never start (fail closed, no fallback).
+func TestStageTaskPEPManifestSealedTamperFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	raw, boundSHA := sealedTestManifest(t, "acme-corp", []string{"*.acme.example"})
+
+	tampered := append([]byte{}, raw...)
+	tampered[len(tampered)/2] ^= 0x20
+	if _, err := b.stageTaskPEPManifest("t1", []string{"*.acme.example"}, nil, nil, &SealedScopeManifest{Bytes: tampered, SHA256: boundSHA}); err == nil {
+		t.Fatal("a one-byte tampered sealed manifest must fail closed")
+	}
+	// Structurally valid bytes, wrong expected hash.
+	if _, err := b.stageTaskPEPManifest("t2", []string{"*.acme.example"}, nil, nil, &SealedScopeManifest{Bytes: raw, SHA256: strings.Repeat("0", 64)}); err == nil {
+		t.Fatal("sealed bytes that do not hash to the expected SHA-256 must fail closed")
+	}
+	// Nothing was staged for either task.
+	for _, id := range []string{"t1", "t2"} {
+		if _, err := os.Stat(filepath.Join(b.localPEPDir(id), PEPManifestFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("task %s staged an artifact despite the tamper", id)
+		}
+	}
+}
+
+// TestStageTaskPEPManifestSealedOverlayMerge: task-level deny rules add
+// exclusions the compiled manifest does not have. Denylist wins: the merged
+// manifest re-seals deterministically (every other field preserved), the
+// excluded host is removed from allow_patterns, the vendored Python policy
+// engine blocks it at Gate 1 with EXPLICIT_SCOPE_EXCLUSION, and the audit
+// ledger entry for the block verifies.
+func TestStageTaskPEPManifestSealedOverlayMerge(t *testing.T) {
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	raw, boundSHA := sealedTestManifest(t, "acme-corp", []string{"*.acme.example", "api.acme.example"}, "vault.acme.example")
+
+	overlay := DenyRule{Kind: "exact_domain", Pattern: "api.acme.example"}
+	sha, err := b.stageTaskPEPManifest("77", []string{"*.acme.example"}, nil, []DenyRule{overlay}, &SealedScopeManifest{Bytes: raw, SHA256: boundSHA})
+	if err != nil {
+		t.Fatalf("stage merged manifest: %v", err)
+	}
+	if sha == boundSHA {
+		t.Fatal("an overlay exclusion must re-seal the manifest (new hash)")
+	}
+	stagedPath := filepath.Join(b.localPEPDir("77"), PEPManifestFile)
+	staged, err := os.ReadFile(stagedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(staged, &doc); err != nil {
+		t.Fatal(err)
+	}
+	excludes, _ := doc["exclude_patterns"].([]any)
+	want := map[string]bool{"vault.acme.example": false, "api.acme.example": false}
+	for _, e := range excludes {
+		if s, ok := e.(string); ok {
+			want[s] = true
+		}
+	}
+	for k, hit := range want {
+		if !hit {
+			t.Fatalf("exclude_patterns = %v, missing merged exclusion %q", excludes, k)
+		}
+	}
+	allows, _ := doc["allow_patterns"].([]any)
+	for _, a := range allows {
+		if a == "api.acme.example" {
+			t.Fatalf("denylist must win: %q still in allow_patterns %v", a, allows)
+		}
+	}
+	// Deterministic: the same binding + overlay re-seals to the same hash.
+	sha2, err := b.stageTaskPEPManifest("77", []string{"*.acme.example"}, nil, []DenyRule{overlay}, &SealedScopeManifest{Bytes: raw, SHA256: boundSHA})
+	if err != nil || sha2 != sha {
+		t.Fatalf("merged staging was not reused deterministically: sha2=%s err=%v", sha2, err)
+	}
+	// Rebinding the task to a different manifest must regenerate.
+	raw2, bound2 := sealedTestManifest(t, "acme-corp", []string{"*.acme.example", "api.acme.example"}, "vault.acme.example", "extra.acme.example")
+	sha3, err := b.stageTaskPEPManifest("77", []string{"*.acme.example"}, nil, []DenyRule{overlay}, &SealedScopeManifest{Bytes: raw2, SHA256: bound2})
+	if err != nil {
+		t.Fatalf("restage after rebind: %v", err)
+	}
+	if sha3 == sha {
+		t.Fatal("a rebound manifest must regenerate the staging (new hash)")
+	}
+
+	// The vendored Python policy engine enforces the merge at Gate 1 and the
+	// block lands in a hash-chained audit ledger that verifies.
+	auditPath := filepath.Join(b.localPEPDir("77"), "audit", "audit_chain.jsonl")
+	script := `
+import sys, json, os
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from rhodawk.proxy.config import ProxyConfig
+from rhodawk.proxy.policy import ProxyPolicyEngine
+from rhodawk.proxy.audit import AuditChainWriter
+manifest_path = sys.argv[2]
+audit_path = sys.argv[3]
+cfg = ProxyConfig(manifest_path=Path(manifest_path), audit_log_path=Path(audit_path),
+                  fsync_audit=False)
+policy = ProxyPolicyEngine(cfg)
+d = policy.evaluate_l4_connect("api.acme.example", 443)
+print(json.dumps({"allowed": d.allowed, "reason": d.reason, "matched_rule": d.extra.get("matched_rule", "")}))
+w = AuditChainWriter(audit_path, manifest_sha256=policy.manifest.manifest_sha256,
+                     program_handle=policy.manifest.program_handle, fsync=False)
+entry = w.write("BLOCK", d.reason, plane="l4", host="api.acme.example",
+                method="", path="")
+print(json.dumps(entry.get("curr_hash", "")))
+`
+	cmd := exec.Command("python3", "-I", "-c", script, pepGoldenManifestSource, stagedPath, auditPath)
+	var out, errBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errBuf
+	if err := cmd.Run(); err != nil {
+		if _, lookErr := exec.LookPath("python3"); lookErr != nil {
+			t.Skip("python3 not available for the Go<->Python policy test")
+		}
+		t.Fatalf("python policy check failed: %v: %s", err, errBuf.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("unexpected python output: %q (%s)", out.String(), errBuf.String())
+	}
+	var decision struct {
+		Allowed     bool   `json:"allowed"`
+		Reason      string `json:"reason"`
+		MatchedRule string `json:"matched_rule"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &decision); err != nil {
+		t.Fatalf("decision is not JSON: %v", err)
+	}
+	if decision.Allowed || !strings.HasPrefix(decision.Reason, "EXPLICIT_SCOPE_EXCLUSION:") ||
+		decision.MatchedRule != "api.acme.example" {
+		t.Fatalf("overlay-excluded host was not blocked at Gate 1: %+v", decision)
+	}
+	result, err := VerifyAuditChainFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Valid {
+		t.Fatalf("audit ledger failed verification: %+v", result)
+	}
+	if result.Counts["BLOCK"] != 1 {
+		t.Fatalf("audit ledger BLOCK count = %d, want 1 (%+v)", result.Counts["BLOCK"], result)
 	}
 }

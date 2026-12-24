@@ -45,7 +45,7 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = pg.DeleteTask(task.ID) })
 
-	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10))
+	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10), "")
 	for _, want := range []string{"10.20.30.40", "198.51.100.0/24"} {
 		if !scopeHas(info.ScopeCIDRs, want) {
 			t.Fatalf("allow rule %s missing from ScopeCIDRs=%v", want, info.ScopeCIDRs)

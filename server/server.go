@@ -69,7 +69,12 @@ type Server struct {
 	// pep module root + manifest staging root + compile timeout. Zero
 	// value = not wired up: the endpoint answers 503 and spawns nothing.
 	scopeCompiler ScopeCompilerConfig
-	jwtKey        []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	// requireScopeManifest is the PR8 creation gate (ARTEX_REQUIRE_SCOPE_MANIFEST,
+	// WithRequireScopeManifest): when on, POST /api/tasks without a bound
+	// compiled scope manifest and without a recorded opt-out answers 422
+	// SCOPE_REQUIRED. Default off so DB-free task-creation flows stay unchanged.
+	requireScopeManifest bool
+	jwtKey               []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -920,6 +925,7 @@ func (s *Server) apiRoutes() *apiMux {
 	// CompiledScopeManifest via the vendored python compiler, with
 	// fail-closed Go-side SHA-256 re-verification.
 	s.handle(mux, "POST /api/scope/compile", perm.Authenticated, s.scopeCompile)
+	s.handle(mux, "GET /api/scope/manifests", perm.Authenticated, s.listScopeManifests)
 	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
 	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
@@ -2030,6 +2036,14 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// Scope authority (PR8): bind the task to one verified compiled manifest
+	// (scope_manifest_id) OR record an explicit operator opt-out
+	// (scope_opt_out=true requires a non-empty scope_opt_out_reason). The two
+	// are mutually exclusive; ARTEX_REQUIRE_SCOPE_MANIFEST makes at least one
+	// of them mandatory (422 SCOPE_REQUIRED otherwise).
+	ScopeManifestID   string `json:"scope_manifest_id,omitempty"`
+	ScopeOptOut       bool   `json:"scope_opt_out,omitempty"`
+	ScopeOptOutReason string `json:"scope_opt_out_reason,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2092,6 +2106,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	// PR8: resolve the task's scope authority BEFORE anything is created —
+	// an unknown manifest id is 404, a staged artifact that fails its hash
+	// re-verification is 502 SCOPE_COMPILER_TAMPERED, and a task with neither
+	// authority under ARTEX_REQUIRE_SCOPE_MANIFEST is 422 SCOPE_REQUIRED.
+	scopeAuth, ok := s.createScopeAuthority(w, r, &req)
+	if !ok {
+		return
+	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2109,6 +2131,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
+		ScopeAuthority: scopeAuth,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

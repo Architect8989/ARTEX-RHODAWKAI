@@ -52,9 +52,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/sandbox"
 )
 
@@ -197,6 +199,19 @@ func (s *Server) scopeCompile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// PR8: a fresh deployment may not have the staging root yet (data/
+	// scope-staging is created by compose, but a bare binary is not) —
+	// create it 0700 before MkdirTemp instead of failing with 500 ENOENT.
+	if err := os.MkdirAll(cfg.StageRoot, 0o700); err != nil {
+		writeScopeCompileErr(w, http.StatusInternalServerError, scopeCodeFailed,
+			"cannot create the manifest staging root")
+		return
+	}
+	if err := os.Chmod(cfg.StageRoot, 0o700); err != nil {
+		writeScopeCompileErr(w, http.StatusInternalServerError, scopeCodeFailed,
+			"cannot seal the manifest staging root")
+		return
+	}
 	// Isolated per-compile output directory — 0700 enforced explicitly
 	// (os.MkdirTemp's mode is umask-dependent; the staging contract is not).
 	staging, err := os.MkdirTemp(cfg.StageRoot, "compile-")
@@ -269,7 +284,33 @@ func (s *Server) scopeCompile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	failed = false
-	writeJSON(w, http.StatusOK, map[string]any{
+	// PR8: a verified manifest becomes an authority record. The row lands
+	// only after the fail-closed verification above, so every
+	// scope_manifests row carries a staged artifact whose SHA-256 the Go
+	// verifier re-derived. DB-free deployments (and unit tests) skip this.
+	manifestID := ""
+	if s.m != nil && s.m.pg != nil {
+		id, err := s.m.pg.CreateScopeManifest(r.Context(), db.ScopeManifest{
+			ProgramHandle:  summary.ProgramHandle,
+			Platform:       scopeCompilePlatform(req),
+			AuthMode:       summary.AuthMode,
+			ManifestSHA256: goHash,
+			Path:           manifestPath.relID,
+			AllowCount:     summary.AllowCount,
+			ExcludeCount:   summary.ExcludeCount,
+			DriftCount:     summary.DriftCount,
+			CompiledBy:     s.approver(r),
+		})
+		if err != nil {
+			// The artifact is verified but unrecorded: fail the request so a
+			// client never binds to a manifest that has no authority row.
+			writeScopeCompileErr(w, http.StatusInternalServerError, scopeCodeFailed,
+				"compiled manifest could not be recorded")
+			return
+		}
+		manifestID = id
+	}
+	resp := map[string]any{
 		"program_handle":       summary.ProgramHandle,
 		"platform":             scopeCompilePlatform(req),
 		"auth_mode":            summary.AuthMode,
@@ -280,7 +321,43 @@ func (s *Server) scopeCompile(w http.ResponseWriter, r *http.Request) {
 		"auth_fallback_reason": summary.AuthFallbackReason,
 		"manifest_path":        manifestPath.relID,
 		"compiled_at":          time.Now().UTC().Format(time.RFC3339),
-	})
+	}
+	if manifestID != "" {
+		resp["id"] = manifestID
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// listScopeManifests handles GET /api/scope/manifests (PR8): the compiled
+// manifests, newest first, without leaking raw host filesystem paths — the
+// stored path is the staging-relative safe ID the compile response already
+// reports. ?limit= caps the page (default 100, max 500).
+func (s *Server) listScopeManifests(w http.ResponseWriter, r *http.Request) {
+	pg, dbErr := s.scopeAuthorityDB()
+	if dbErr != nil {
+		writeScopeAuthorityErr(w, dbErr)
+		return
+	}
+	limit := 100
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > 500 {
+			writeScopeCompileErr(w, http.StatusBadRequest, scopeCodeFailed,
+				"limit must be an integer between 1 and 500")
+			return
+		}
+		limit = n
+	}
+	rows, err := pg.ListScopeManifests(r.Context(), limit)
+	if err != nil {
+		writeScopeCompileErr(w, http.StatusInternalServerError, scopeCodeFailed,
+			"scope manifests could not be read")
+		return
+	}
+	if rows == nil {
+		rows = []db.ScopeManifest{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"manifests": rows, "count": len(rows)})
 }
 
 // decodeScopeCompileRequest applies the body size cap and the strict JSON
@@ -550,8 +627,15 @@ func verifyStagedManifest(w http.ResponseWriter, manifest stagedManifest, raw []
 		return tampered("compiled manifest hash disagrees with its embedded digest")
 	}
 	// The compiler's stdout summary carries the first 16 hex chars of the
-	// same digest (compile_and_save prints manifest_sha256[:16]).
-	if !strings.HasPrefix(goHash, strings.ToLower(summary.ManifestSHA256)) {
+	// same digest (compile_and_save prints manifest_sha256[:16]). PR8:
+	// require a well-formed prefix (>= 16 chars, all hex) BEFORE the
+	// comparison, so a short or non-hex summary can never prefix-match a
+	// hash it was never derived from.
+	summaryHash := strings.ToLower(summary.ManifestSHA256)
+	if len(summaryHash) < 16 || !isScopeHexString(summaryHash) {
+		return tampered("scope compiler summary hash is malformed")
+	}
+	if !strings.HasPrefix(goHash, summaryHash) {
 		return tampered("compiled manifest hash disagrees with the compiler summary")
 	}
 	return goHash, true
@@ -559,6 +643,15 @@ func verifyStagedManifest(w http.ResponseWriter, manifest stagedManifest, raw []
 
 func isScopeHexDigest(s string) bool {
 	if len(s) != 64 {
+		return false
+	}
+	return isScopeHexString(s)
+}
+
+// isScopeHexString reports whether s is a non-empty all-hex string (used for
+// the >= 16-char compiler summary prefix and the 64-char embedded digest).
+func isScopeHexString(s string) bool {
+	if s == "" {
 		return false
 	}
 	_, err := hex.DecodeString(strings.ToLower(s))

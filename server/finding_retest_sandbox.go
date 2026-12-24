@@ -38,13 +38,13 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 	var info agent.SandboxRunInfo
 	if f.TaskID != nil {
 		srcTaskID := strconv.FormatInt(*f.TaskID, 10)
-		info, err = taskSandboxRunInfoChecked(s.m.pg, s.m.dir, srcTaskID)
+		info, err = taskSandboxRunInfoChecked(s.m.pg, s.m.dir, srcTaskID, s.m.scopeStageRoot)
 		if err != nil {
 			return ctx, cleanup, fmt.Errorf("load retest egress scope: %w", err)
 		}
 		pg, dir := s.m.pg, s.m.dir
 		info.ResolveScope = func() ([]string, []string) {
-			fresh := taskSandboxRunInfo(pg, dir, srcTaskID)
+			fresh := taskSandboxRunInfo(pg, dir, srcTaskID, s.m.scopeStageRoot)
 			return fresh.ScopeDomains, fresh.ScopeCIDRs
 		}
 	}

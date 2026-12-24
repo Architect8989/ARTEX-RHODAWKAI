@@ -123,7 +123,7 @@ func (f *companyEgressFixture) egress(taskID, companyID int64) (frozen, proxy []
 	for _, e := range entries {
 		frozen = append(frozen, e.Value)
 	}
-	info := taskSandboxRunInfo(f.pg, f.t.TempDir(), strconv.FormatInt(taskID, 10))
+	info := taskSandboxRunInfo(f.pg, f.t.TempDir(), strconv.FormatInt(taskID, 10), "")
 	proxy = append(append(proxy, info.ScopeDomains...), info.ScopeCIDRs...)
 	return frozen, proxy
 }

@@ -608,6 +608,29 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS active_llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_chain_revision BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+-- Compiled scope manifests (Stage 2 PR8, migration 0041): the task scope
+-- authority. Kept in the idempotent base schema too, because taskCols reads
+-- these columns on every task query — including databases opened with a
+-- partial migration set in tests. Exactly one authority is active: a bound
+-- manifest XOR a recorded operator opt-out.
+CREATE TABLE IF NOT EXISTS scope_manifests (
+    id              TEXT PRIMARY KEY,
+    program_handle  TEXT NOT NULL,
+    platform        TEXT NOT NULL DEFAULT '',
+    auth_mode       TEXT NOT NULL,
+    manifest_sha256 TEXT NOT NULL,
+    path            TEXT NOT NULL,
+    allow_count     INTEGER NOT NULL DEFAULT 0,
+    exclude_count   INTEGER NOT NULL DEFAULT 0,
+    drift_count     INTEGER NOT NULL DEFAULT 0,
+    compiled_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    compiled_by     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_scope_manifests_compiled_at ON scope_manifests (compiled_at DESC);
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_manifest_id TEXT NULL REFERENCES scope_manifests(id);
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_opt_out_reason TEXT NULL;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_opt_out_by TEXT NULL;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_opt_out_at TIMESTAMPTZ NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category_id, created_at DESC)
     WHERE deleted_at IS NULL AND category_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_pinned ON tasks(pinned_at DESC)

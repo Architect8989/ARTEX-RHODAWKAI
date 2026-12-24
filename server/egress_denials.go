@@ -34,7 +34,7 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 	// approved now when that scope covers it, whichever of the two opened it.
 	// A read error marks nothing approved.
 	var grants []db.ScopeEgress
-	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id); err == nil {
+	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id, s.m.scopeStageRoot); err == nil {
 		for _, d := range info.ScopeDomains {
 			grants = append(grants, db.ScopeEgress{Kind: "domain", Value: d})
 		}

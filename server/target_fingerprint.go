@@ -132,7 +132,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	if agent.SandboxRequired() {
 		if _, ok := agent.SandboxRunInfoFromContext(reqCtx); !ok {
 			if s.m != nil && s.m.pg != nil {
-				info, infoErr := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, t.ID)
+				info, infoErr := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, t.ID, s.m.scopeStageRoot)
 				if infoErr != nil {
 					return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: %w", infoErr)
 				}

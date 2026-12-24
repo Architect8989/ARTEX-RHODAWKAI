@@ -39,7 +39,7 @@ func TestEmptyEgressScopeWarning(t *testing.T) {
 
 	warn := func(t *testing.T, taskID int64) string {
 		t.Helper()
-		info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(taskID, 10))
+		info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(taskID, 10), "")
 		return emptyEgressScopeWarning(pg, taskID, info)
 	}
 
@@ -54,7 +54,7 @@ func TestEmptyEgressScopeWarning(t *testing.T) {
 		t.Fatalf("CreateTaskWithOptions(trap): %v", err)
 	}
 	t.Cleanup(func() { _ = pg.DeleteTask(trap.ID) })
-	trapInfo := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(trap.ID, 10))
+	trapInfo := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(trap.ID, 10), "")
 	if len(trapInfo.ScopeDomains)+len(trapInfo.ScopeCIDRs) != 0 {
 		t.Fatalf("precondition: agent-stamped company must grant no egress, got domains=%v cidrs=%v",
 			trapInfo.ScopeDomains, trapInfo.ScopeCIDRs)

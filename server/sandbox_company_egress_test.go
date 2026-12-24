@@ -55,7 +55,7 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 
 	runInfo := func(t *testing.T, taskID int64) (domains, cidrs []string) {
 		t.Helper()
-		info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(taskID, 10))
+		info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(taskID, 10), "")
 		return info.ScopeDomains, info.ScopeCIDRs
 	}
 

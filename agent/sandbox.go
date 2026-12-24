@@ -74,6 +74,14 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// ScopeManifestBytes/ScopeManifestSHA256 (PR9): when the task is bound to
+	// a compiled manifest (scope_manifests), the panel loads the staged file
+	// via os.Root containment, re-verifies its SHA-256 against the database
+	// row, and passes the sealed bytes + expected hash to the runner. The
+	// runner re-verifies before staging and refuses to start the PEP/worker on
+	// any mismatch. Both empty = no binding (legacy PR3 manifest compile).
+	ScopeManifestBytes  []byte
+	ScopeManifestSHA256 string
 	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
 	// sandbox execution or policy check so operator scope approvals and
 	// revocations apply immediately inside an already-running intent or round.
@@ -187,14 +195,16 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		return sandbox.ExecResponse{}, err
 	}
 	req := sandbox.ExecRequest{
-		Argv:         argv,
-		Workdir:      containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:    timeoutMS,
-		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
-		ScopeCIDRs:   info.ScopeCIDRs,
-		DenyRules:    info.DenyRules,
-		Capture:      sandboxCapture(ex),
+		Argv:                argv,
+		Workdir:             containerWorkdir(info.TaskDir, workingDir),
+		TimeoutMS:           timeoutMS,
+		Env:                 sandbox.FilterPanelEnv(env),
+		ScopeDomains:        info.ScopeDomains,
+		ScopeCIDRs:          info.ScopeCIDRs,
+		DenyRules:           info.DenyRules,
+		ScopeManifestBytes:  info.ScopeManifestBytes,
+		ScopeManifestSHA256: info.ScopeManifestSHA256,
+		Capture:             sandboxCapture(ex),
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {

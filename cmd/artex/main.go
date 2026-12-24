@@ -338,7 +338,18 @@ func run() int {
 		StageRoot: envOr("ARTEX_SCOPE_STAGE_ROOT", filepath.Join(*dataDir, "scope-staging")),
 		Timeout:   scopeCompilerTimeoutFromEnv("ARTEX_SCOPE_COMPILER_TIMEOUT", 90*time.Second),
 	}
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithAuditRoot(envOr("ARTEX_AUDIT_ROOT", sandbox.DefaultAuditRoot)), server.WithScopeCompiler(scopeCfg))
+	// Stage 2 PR8: the scope-compile staging root is also where a task's
+	// BOUND manifest (scope_manifests) is resolved from at sandbox boot
+	// (PR9), and ARTEX_REQUIRE_SCOPE_MANIFEST turns the creation gate on:
+	// task creation then answers 422 SCOPE_REQUIRED without a bound
+	// manifest or a recorded opt-out. Compose enables it while PEP mode is
+	// active; ARTEX_REQUIRE_SCOPE_MANIFEST=false restores the opt-in flow.
+	mgr.SetScopeStageRoot(scopeCfg.StageRoot)
+	requireScope, err := parseRequireScopeManifest(os.Getenv("ARTEX_REQUIRE_SCOPE_MANIFEST"))
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithAuditRoot(envOr("ARTEX_AUDIT_ROOT", sandbox.DefaultAuditRoot)), server.WithScopeCompiler(scopeCfg), server.WithRequireScopeManifest(requireScope))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -433,6 +444,25 @@ func scopeCompilerTimeoutFromEnv(name string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+// parseRequireScopeManifest reads ARTEX_REQUIRE_SCOPE_MANIFEST (PR8): empty or
+// "false" keeps the opt-in scope flow, any of 1/true/on/yes enables the 422
+// SCOPE_REQUIRED creation gate. An unrecognized value is a fatal error — a
+// typo must not silently disable a security control (same discipline as
+// ARTEX_PEP_IMAGE=off).
+func parseRequireScopeManifest(raw string) (bool, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "":
+		return false, nil
+	case "0", "false", "off", "no":
+		return false, nil
+	case "1", "true", "on", "yes":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s=%q (want 1/true/on/yes or 0/false/off/no)", "ARTEX_REQUIRE_SCOPE_MANIFEST", raw)
+	}
 }
 
 // runExportEgressGuardScope prints the egress-guard allowlist derived from the

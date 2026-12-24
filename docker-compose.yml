@@ -114,6 +114,17 @@ services:
       # PR5: root GET /api/audit/{task}/verify resolves task PEP ledgers under
       # (mounted read-only below; the PEP user 10003:10003 stays the only writer).
       ARTEX_AUDIT_ROOT: /app/data/egress-audit
+      # PR8: compiled scope manifests are the task scope authority. While PEP
+      # mode is active (ARTEX_PEP_IMAGE set above), task creation requires a
+      # bound manifest (scope_manifest_id from POST /api/scope/compile) or a
+      # recorded opt-out (scope_opt_out + reason) — otherwise HTTP 422
+      # SCOPE_REQUIRED. Set ARTEX_REQUIRE_SCOPE_MANIFEST=false in .env to
+      # restore the opt-in flow (e.g. while running with ARTEX_PEP_IMAGE=).
+      ARTEX_REQUIRE_SCOPE_MANIFEST: ${ARTEX_REQUIRE_SCOPE_MANIFEST:-true}
+      # PR7: the scope-compile staging root inside the panel container (the
+      # ./data host bind covers it). Compiled manifests land here and a task's
+      # BOUND manifest is resolved from here at sandbox boot (PR9).
+      ARTEX_SCOPE_STAGE_ROOT: /app/data/scope-staging
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"

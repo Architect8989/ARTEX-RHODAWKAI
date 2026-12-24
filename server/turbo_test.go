@@ -203,7 +203,7 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 	}
 
 	sandboxRequired(t)
-	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
+	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID, "")
 	sctx := agent.WithSandboxRunInfo(ctx, info)
 	sctx = sandbox.WithResolver(sctx, func(_ context.Context, host string) ([]netip.Addr, error) {
 		switch host {
@@ -252,7 +252,7 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 	if code, body := g.do(t, "PATCH", "/api/tasks/"+plain.ID, `{"turbo":true}`); code != 200 || body["turbo"] != true {
 		t.Fatalf("PATCH turbo=true: %d %v", code, body)
 	}
-	plainInfo := taskSandboxRunInfo(g.m.pg, t.TempDir(), plain.ID)
+	plainInfo := taskSandboxRunInfo(g.m.pg, t.TempDir(), plain.ID, "")
 	if len(plainInfo.ScopeDomains) != 1 || plainInfo.ScopeDomains[0] != "pending.example.com" || len(plainInfo.ScopeCIDRs) != 0 {
 		t.Fatalf("after PATCH turbo=true, sandbox scope = domains:%v cidrs:%v; want only pending.example.com", plainInfo.ScopeDomains, plainInfo.ScopeCIDRs)
 	}
@@ -275,7 +275,7 @@ func TestNonTurboStillRequiresOperatorScopeApproval(t *testing.T) {
 	}
 
 	sandboxRequired(t)
-	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
+	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID, "")
 	if len(info.ScopeDomains) != 0 || len(info.ScopeCIDRs) != 0 {
 		t.Fatalf("non-turbo task opened sandbox egress without operator approval: domains=%v cidrs=%v", info.ScopeDomains, info.ScopeCIDRs)
 	}

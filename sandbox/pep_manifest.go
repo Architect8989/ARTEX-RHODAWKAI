@@ -301,6 +301,113 @@ func (m *CompiledScopeManifest) MarshalCompact() ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
+// VerifyManifestBytes is VerifyManifestFile for in-memory bytes: it re-derives
+// manifest_sha256 from the content exactly like Python's
+// CompiledScopeManifest.load(path, require_valid_hash=True) does after its own
+// read. Used on the two PR9 fail-closed paths where the bytes are already held
+// under os.Root containment (the panel loads a bound manifest out of the
+// scope-compile staging; the runner re-checks the sealed bytes it received
+// before staging anything) — hashing the bytes avoids re-opening a path that
+// could have been swapped between the containment check and the read.
+func VerifyManifestBytes(raw []byte) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return "", fmt.Errorf("pep manifest is not valid JSON: %w", err)
+	}
+	stored, _ := doc["manifest_sha256"].(string)
+	if stored == "" {
+		return "", errors.New("pep manifest has no manifest_sha256")
+	}
+	delete(doc, "manifest_sha256")
+	canonical, err := canonicalJSON(doc)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	expected := hex.EncodeToString(sum[:])
+	if stored != expected {
+		return "", fmt.Errorf(
+			"pep manifest: manifest_sha256 mismatch — manifest was modified after compilation (expected %s..., file has %s...)",
+			expected[:16], stored[:16])
+	}
+	return stored, nil
+}
+
+// ParseCompiledManifest decodes a compiled manifest JSON preserving number
+// literals (json.Number), so a re-seal reproduces Python's byte-exact forms
+// ("30.0" stays "30.0" — one byte is a different hash).
+func ParseCompiledManifest(raw []byte) (*CompiledScopeManifest, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var m CompiledScopeManifest
+	if err := dec.Decode(&m); err != nil {
+		return nil, fmt.Errorf("parse compiled manifest: %w", err)
+	}
+	if m.ProgramHandle == "" || len(m.AllowPatterns) == 0 {
+		return nil, errors.New("compiled manifest is missing program_handle or allow_patterns")
+	}
+	return &m, nil
+}
+
+// SealCompiledManifestForTask merges task-level overlay exclusions (deny rules,
+// denylist wins) into a bound compiled manifest (PR9). When the overlay adds
+// nothing the manifest does not already exclude, the returned changed=false and
+// the caller stages the bound bytes verbatim so manifest_sha256 is preserved
+// identically. Otherwise it re-seals a new canonical CompiledScopeManifest
+// preserving the bound manifest's ProgramHandle, ProgramName, AuthMode,
+// Sources, AllowPatterns, MandatoryHeaders, MaxRPS, ExcludedClasses,
+// AssetsMetadata, DriftAudit and GeneratedAt — only the exclusion additions
+// and the allow patterns they remove differ — with a fresh self-hash.
+func SealCompiledManifestForTask(raw []byte, deny []DenyRule) (*CompiledScopeManifest, bool, error) {
+	bound, err := ParseCompiledManifest(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	overlay := excludePatternsFromDenyRules(deny)
+	existing := make(map[string]struct{}, len(bound.ExcludePatterns))
+	for _, p := range bound.ExcludePatterns {
+		existing[p] = struct{}{}
+	}
+	extra := make([]string, 0, len(overlay))
+	for _, p := range overlay {
+		if _, hit := existing[p]; !hit {
+			extra = append(extra, p)
+		}
+	}
+	if len(extra) == 0 {
+		return bound, false, nil
+	}
+	// The re-seal must preserve the bound manifest's OWN exclusions too:
+	// they re-enter the builder as exact_domain deny rules (denylist wins),
+	// ahead of the overlay rules. Path-bearing and CIDR-shaped exclude
+	// patterns pass through verbatim, exactly as the compiler emitted them.
+	denyAll := make([]DenyRule, 0, len(bound.ExcludePatterns)+len(deny))
+	for _, p := range bound.ExcludePatterns {
+		denyAll = append(denyAll, DenyRule{Kind: "exact_domain", Pattern: p})
+	}
+	denyAll = append(denyAll, deny...)
+	merged, err := BuildCompiledScopeManifest(ScopeManifestInput{
+		Handle:           bound.ProgramHandle,
+		ProgramName:      bound.ProgramName,
+		AuthMode:         bound.AuthMode,
+		Sources:          bound.Sources,
+		ScopeDomains:     bound.AllowPatterns,
+		DenyRules:        denyAll,
+		ExcludedClasses:  bound.ExcludedClasses,
+		MandatoryHeaders: bound.MandatoryHeaders,
+		MaxRPS:           bound.MaxRPS,
+		AssetsMetadata:   bound.AssetsMetadata,
+		DriftAudit:       bound.DriftAudit,
+		GeneratedAt:      bound.GeneratedAt,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("re-seal compiled manifest with overlay exclusions: %w", err)
+	}
+	return merged, true, nil
+}
+
 // VerifyManifestFile re-derives manifest_sha256 from the file content exactly
 // like Python's CompiledScopeManifest.load(path, require_valid_hash=True):
 // the stored hash must equal the SHA-256 of the canonical JSON of the stored

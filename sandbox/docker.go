@@ -1278,18 +1278,45 @@ func (b *DockerBackend) hostPEPDir(ctx context.Context, taskID string) string {
 // pep_manifest.go) and stages it at <audit-root>/_pep/<task>/compiled_scope.json
 // with mode 0644 so the PEP container (uid 10003) can read it read-only.
 //
+// PR9: when a sealed compiled manifest is supplied (the task is bound to a
+// scope_manifests row), it is used instead of a local recompile:
+//
+//  1. the sealed bytes are re-verified against SealedScopeManifest.SHA256
+//     (VerifyManifestBytes) BEFORE anything is staged — any mismatch fails
+//     closed and the worker/PEP never start;
+//  2. with no extra overlay exclusions, the verified bytes are staged
+//     verbatim (0644), so the staged manifest_sha256 is the bound hash
+//     identically;
+//  3. with overlay exclusions (deny rules) beyond the compiled manifest's
+//     own, they are merged denylist-wins into a deterministically re-sealed
+//     canonical manifest (SealCompiledManifestForTask — every other field
+//     preserved) and the re-sealed bytes are staged and verified;
+//  4. the bound hash + staged hash join the reuse fingerprint, so rebinding
+//     the task to a different manifest (or changing the overlay) regenerates
+//     — and the caller's scope fingerprint recreates pep + egress together.
+//
+// sealed == nil keeps the PR3 behavior byte-for-byte.
+//
 // Reuse: while the scope fingerprint is unchanged, the staged manifest and its
 // generated_at are reused, so manifest_sha256 stays stable and the fingerprint
 // comparison in ensureTaskStateCapture does not recreate pep + proxy on every
 // exec. Generation or verification failure returns an error: callers refuse to
 // start the worker (fail closed).
-func (b *DockerBackend) stageTaskPEPManifest(taskID string, scopeDomains, scopeCIDRs []string, deny []DenyRule) (string, error) {
+func (b *DockerBackend) stageTaskPEPManifest(taskID string, scopeDomains, scopeCIDRs []string, deny []DenyRule, sealed *SealedScopeManifest) (string, error) {
 	dir := b.localPEPDir(taskID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("create pep staging dir %s: %w", dir, err)
 	}
 	manifestPath := filepath.Join(dir, PEPManifestFile)
 	fpPath := filepath.Join(dir, pepFingerprintTag)
+	if sealed == nil {
+		return b.stageTaskPEPManifestLegacy(taskID, manifestPath, fpPath, scopeDomains, scopeCIDRs, deny)
+	}
+	return b.stageTaskPEPManifestSealed(manifestPath, fpPath, scopeDomains, scopeCIDRs, deny, sealed)
+}
+
+// stageTaskPEPManifestLegacy is the PR3 path: compile from the scope lists.
+func (b *DockerBackend) stageTaskPEPManifestLegacy(taskID, manifestPath, fpPath string, scopeDomains, scopeCIDRs []string, deny []DenyRule) (string, error) {
 	// scopeFingerprint is length-prefixed and canonical; the manifest tag
 	// version-appends so a future format change regenerates, never reuses.
 	fp := scopeFingerprint(scopeDomains, scopeCIDRs, deny) + "|manifest=v1"
@@ -1317,6 +1344,71 @@ func (b *DockerBackend) stageTaskPEPManifest(taskID string, scopeDomains, scopeC
 	}
 	if sha != m.ManifestSHA256 {
 		return "", fmt.Errorf("staged pep manifest hash %s does not match the built hash %s", sha[:16], m.ManifestSHA256[:16])
+	}
+	if err := os.WriteFile(fpPath, []byte(fp), 0o644); err != nil {
+		return "", fmt.Errorf("record pep manifest fingerprint: %w", err)
+	}
+	return sha, nil
+}
+
+// stageTaskPEPManifestSealed is the PR9 bound-manifest path: verify the sealed
+// bytes, merge overlay deny rules denylist-wins when they add anything, stage
+// verbatim or re-sealed, and verify the staged artifact again.
+func (b *DockerBackend) stageTaskPEPManifestSealed(manifestPath, fpPath string, scopeDomains, scopeCIDRs []string, deny []DenyRule, sealed *SealedScopeManifest) (string, error) {
+	// 1. Fail closed BEFORE staging: the sealed bytes must hash exactly to
+	// the SHA-256 the scope_manifests row recorded. VerifyManifestBytes
+	// re-derives the embedded manifest_sha256 from the content (the same
+	// derivation Python's load(require_valid_hash=True) does) and it must
+	// agree with the expected hash, case-insensitively.
+	boundSHA, err := VerifyManifestBytes(sealed.Bytes)
+	if err != nil {
+		return "", fmt.Errorf("sealed scope manifest failed verification (fail closed, refusing to start the worker): %w", err)
+	}
+	if !strings.EqualFold(boundSHA, sealed.SHA256) {
+		return "", fmt.Errorf("sealed scope manifest hash %s does not match the bound hash %s (fail closed, refusing to start the worker)", boundSHA[:16], sealed.SHA256[:16])
+	}
+	// 2./3. Overlay merge — denylist wins; nothing added → stage verbatim.
+	stagedBytes := sealed.Bytes
+	stagedSHA := boundSHA
+	if merged, changed, merr := SealCompiledManifestForTask(sealed.Bytes, deny); merr != nil {
+		return "", fmt.Errorf("sealed scope manifest overlay merge (fail closed): %w", merr)
+	} else if changed {
+		raw, rerr := merged.MarshalCompact()
+		if rerr != nil {
+			return "", fmt.Errorf("marshal re-sealed pep manifest: %w", rerr)
+		}
+		stagedBytes, stagedSHA = raw, merged.ManifestSHA256
+	}
+	// 4. Reuse fingerprint includes BOTH hashes: rebinding the task (new
+	// bound manifest) or changing the overlay changes it, so the staging
+	// is regenerated and the caller recreates pep + egress together.
+	fp := scopeFingerprint(scopeDomains, scopeCIDRs, deny) + "|manifest=v1|bound=" + boundSHA + "|staged=" + stagedSHA
+	if cur, rerr := os.ReadFile(fpPath); rerr == nil && string(cur) == fp {
+		if sha, verr := VerifyManifestFile(manifestPath); verr == nil && sha == stagedSHA {
+			return sha, nil
+		}
+		// Missing or tampered staging: fall through and restage.
+	}
+	// Stage the verified bytes: 0644 file (PEP reads it read-only as uid
+	// 10003) inside the 0700-controlled per-task PEP dir.
+	tmp := manifestPath + ".tmp"
+	if err := os.WriteFile(tmp, stagedBytes, 0o644); err != nil {
+		return "", fmt.Errorf("stage pep manifest %s: %w", manifestPath, err)
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("stage pep manifest %s: %w", manifestPath, err)
+	}
+	if err := os.Rename(tmp, manifestPath); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("stage pep manifest %s: %w", manifestPath, err)
+	}
+	sha, err := VerifyManifestFile(manifestPath)
+	if err != nil {
+		return "", fmt.Errorf("verify staged pep manifest (fail closed): %w", err)
+	}
+	if sha != stagedSHA {
+		return "", fmt.Errorf("staged pep manifest hash %s does not match the sealed hash %s", sha[:16], stagedSHA[:16])
 	}
 	if err := os.WriteFile(fpPath, []byte(fp), 0o644); err != nil {
 		return "", fmt.Errorf("record pep manifest fingerprint: %w", err)
@@ -1587,12 +1679,40 @@ func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 }
 
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
-	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
+	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil, nil)
+}
+
+// SealedScopeManifest is a compiled manifest a task is BOUND to (PR9): the
+// verified bytes loaded by the panel out of the scope_manifests staging plus
+// the SHA-256 the database row records for them. The runner re-verifies the
+// bytes against that hash BEFORE staging and refuses to start the PEP/worker
+// on any mismatch — fail closed, no fallback to a locally recompiled manifest.
+type SealedScopeManifest struct {
+	Bytes  []byte
+	SHA256 string
+}
+
+// sealedManifestFromRequest extracts the PR9 binding from an ExecRequest.
+// Both fields are validated together; nil keeps the legacy PR3 path.
+func sealedManifestFromRequest(req *ExecRequest) *SealedScopeManifest {
+	if req == nil {
+		return nil
+	}
+	return sealedScopeManifest(req.ScopeManifestBytes, req.ScopeManifestSHA256)
+}
+
+// sealedScopeManifest builds the binding when both halves are present.
+func sealedScopeManifest(raw []byte, sha string) *SealedScopeManifest {
+	if len(raw) == 0 || sha == "" {
+		return nil
+	}
+	return &SealedScopeManifest{Bytes: raw, SHA256: sha}
 }
 
 // ensureTaskCapture is ensureTask that also sets the task's capture state;
-// nil keeps the state of the last request that set it.
-func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*taskContainers, error) {
+// nil keeps the state of the last request that set it. sealed, when set, is
+// the task's bound compiled manifest (PR9) staged instead of a recompiled one.
+func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, sealed *SealedScopeManifest) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -1600,12 +1720,12 @@ func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, sc
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture)
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, sealed)
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
-func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64) (*taskContainers, error) {
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
+func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, sealed *SealedScopeManifest) (*taskContainers, error) {
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil, sealed)
 }
 
 func canonicalExtraHost(mapping string) string {
@@ -1657,7 +1777,7 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 	return devices, groups
 }
 
-func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, sealed *SealedScopeManifest) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -1695,7 +1815,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// its hash — stable across execs, so identical scope never recreates.
 	pepEnabled := b.cfg.PEPImage != ""
 	if pepEnabled {
-		manifestSHA, err := b.stageTaskPEPManifest(taskID, scopeDomains, scopeCIDRs, denyRules)
+		manifestSHA, err := b.stageTaskPEPManifest(taskID, scopeDomains, scopeCIDRs, denyRules, sealed)
 		if err != nil {
 			return nil, fmt.Errorf("stage per-task PEP manifest (fail closed, refusing to start the worker): %w", err)
 		}
@@ -2183,7 +2303,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if capture {
 		state.token = req.Capture.Token
 	}
-	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
+	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, sealedManifestFromRequest(&req))
 	if err != nil {
 		return ExecResponse{}, err
 	}
