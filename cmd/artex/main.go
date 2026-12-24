@@ -328,7 +328,17 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithAuditRoot(envOr("ARTEX_AUDIT_ROOT", sandbox.DefaultAuditRoot)))
+	// Stage 2 PR7: scope-compile endpoint wiring. ARTEX_PEP_ROOT points at
+	// the directory containing the vendored rhodawk/ python module (repo
+	// pep/ default); ARTEX_SCOPE_STAGE_ROOT is the per-compile manifest
+	// staging root (0700 dirs under <data>/scope-staging by default);
+	// ARTEX_SCOPE_COMPILER_TIMEOUT bounds one compile (Go duration).
+	scopeCfg := server.ScopeCompilerConfig{
+		PepRoot:   envOr("ARTEX_PEP_ROOT", "pep"),
+		StageRoot: envOr("ARTEX_SCOPE_STAGE_ROOT", filepath.Join(*dataDir, "scope-staging")),
+		Timeout:   scopeCompilerTimeoutFromEnv("ARTEX_SCOPE_COMPILER_TIMEOUT", 90*time.Second),
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithAuditRoot(envOr("ARTEX_AUDIT_ROOT", sandbox.DefaultAuditRoot)), server.WithScopeCompiler(scopeCfg))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -406,6 +416,23 @@ func envOr(name string, def string) string {
 		return v
 	}
 	return def
+}
+
+// scopeCompilerTimeoutFromEnv parses a Go duration for
+// ARTEX_SCOPE_COMPILER_TIMEOUT, falling back to def on an empty or invalid
+// value (an invalid value is logged once so a typo never silently shortens
+// or unbounds the compile window).
+func scopeCompilerTimeoutFromEnv(name string, def time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		slog.Warn("[scope-compile] invalid duration, using default", "env", name, "value", raw, "default", def)
+		return def
+	}
+	return d
 }
 
 // runExportEgressGuardScope prints the egress-guard allowlist derived from the

@@ -275,6 +275,29 @@ services:
       start_period: 15s
     logging: *default-logging
 
+  # scope-compiler — one-shot scope manifest compiler (Stage 2, PR7).
+  # Compiles a bug-bounty program scope into the hash-sealed
+  # CompiledScopeManifest via the vendored python compiler
+  # (pep/rhodawk/tools/scope_compiler.py), running as non-root
+  # 10003:10003 with KEYLESS platform fetch (no credentials in the image;
+  # public GraphQL / bounty-targets-data). build-only profile: `up` never
+  # starts it — invoke it per compile and let the API server's fail-closed
+  # Go verifier (POST /api/scope/compile) re-hash whatever it writes:
+  #   docker compose run --rm scope-compiler https://hackerone.com/acme \
+  #       --output /out/compiled_scope.json
+  # Results land under ARTEX_SCOPE_STAGE_ROOT (.env, host path) mounted at
+  # /out, so the API server can verify the very same bytes.
+  scope-compiler:
+    build:
+      context: ./pep
+      dockerfile: docker/Dockerfile.scope-compiler
+    image: rhodawk-scope-compiler:local
+    user: "10003:10003"
+    restart: "no"
+    profiles: ["build-only"]
+    volumes:
+      - ${ARTEX_SCOPE_STAGE_ROOT:-./data/scope-staging}:/out
+
 networks:
   runner-net:
     internal: true

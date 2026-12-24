@@ -1,0 +1,63 @@
+# Dockerfile.scope-compiler — one-shot scope manifest compiler (Stage 2, PR7).
+#
+# Vendored from the pep/ bundle's scope_compiler.py surface (PR7), adapted for
+# the platform repo:
+#   - build context is this pep/ directory, so only the vendored slice ships
+#     in the image (same discipline as docker/Dockerfile.proxy);
+#   - the compiler runs as non-root UID/GID 10003:10003 (platform-native
+#     identity, the same pep user the PEP proxy uses);
+#   - KEYLESS platform scope fetch by construction: no credential vault
+#     (rhodawk.tools.credentials is absent from the pep bundle), no
+#     H1_USERNAME / H1_API_TOKEN / H1_TOKEN in the environment — the
+#     compiler falls back to the public HackerOne GraphQL endpoint and the
+#     arkadiyt/bounty-targets-data dumps (keyless_public auth mode). Any
+#     authenticated-REST path requires those env vars to be supplied
+#     EXPLICITLY at `docker compose run` time, never baked into the image;
+#   - one-shot: every invocation compiles one program into /out (a mounted
+#     volume) and exits. No ports, no daemon, restart: "no".
+#
+# Build context MUST be this pep/ directory:
+#   docker build -f docker/Dockerfile.scope-compiler .
+# One-shot usage (root compose, from the repo root):
+#   docker compose run --rm scope-compiler https://hackerone.com/acme \
+#       --output /out/compiled_scope.json
+FROM python:3.12-slim
+
+ARG PEP_UID=10003
+ENV PYTHONNOUSERSITE=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    RHODAWK_HOME=/out
+
+RUN groupadd -g "${PEP_UID}" pep && \
+    useradd -m -u "${PEP_UID}" -g pep -s /usr/sbin/nologin pep && \
+    mkdir -p /out && \
+    chown pep:pep /out && \
+    chmod 0700 /out
+
+WORKDIR /app
+
+# Install ONLY the vendored pep slice, with --no-deps: the scope compiler is
+# stdlib-only (urllib/ssl/json/csv/sqlite3) — the wider dependency set
+# (mitmproxy, dnspython, requests) belongs to the PEP proxy image, not this
+# one-shot tool image. rhodawk.tools.credentials is intentionally absent (see
+# pep/pyproject.toml): the compiler module carries the guarded ImportError
+# fallback for exactly this reduced layout and compiles keyless.
+COPY pyproject.toml /app/build-src/
+COPY rhodawk /app/build-src/rhodawk
+RUN python -m pip install --no-cache-dir --no-deps /app/build-src && \
+    rm -rf /app/build-src
+
+# OCI image metadata (vendor = the combined-work fork).
+LABEL org.opencontainers.image.vendor="ARTEX-RHODAWKAI (RhodawkAI scope-compiler slice)" \
+      org.opencontainers.image.source="https://github.com/Architect8989/ARTEX-RHODAWKAI" \
+      org.opencontainers.image.licenses="AGPL-3.0"
+
+USER pep
+# Default output anchor: the compose service mounts a volume at /out, so a
+# one-shot run writes the sealed manifest where the caller (and the API
+# server's verifier) can read it.
+VOLUME ["/out"]
+# The module switch is the entrypoint; compose `run` appends the CLI args:
+# <handle-or-url> [--patterns ... --exclude ...] --output /out/compiled_scope.json
+ENTRYPOINT ["python3", "-m", "rhodawk.tools.scope_compiler"]
+CMD ["--help"]
