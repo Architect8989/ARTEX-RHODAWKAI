@@ -13,8 +13,9 @@ SHELL := /bin/bash
 GO ?= go
 PEP_IMAGE ?= rhodawk-pep:local
 SCOPE_COMPILER_IMAGE ?= rhodawk-scope-compiler:local
+VALIDATOR_IMAGE ?= rhodawk-validator:local
 
-.PHONY: help pep-build pep-verify stage1-verify scope-compiler-build docker-build build build-full test-unit test-docker
+.PHONY: help pep-build pep-verify stage1-verify scope-compiler-build validator-build docker-build build build-full test-unit test-docker
 
 help: ## show this help
 	@awk 'BEGIN { FS = ":.*?## " } /^[a-zA-Z0-9_-]+:.*?## / { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -35,6 +36,9 @@ pep-build: ## build the vendored 3-plane PEP image (rhodawk-pep:local) from pep/
 scope-compiler-build: ## build the one-shot scope compiler image (rhodawk-scope-compiler:local) from pep/ (PR7)
 	docker build -f pep/docker/Dockerfile.scope-compiler -t $(SCOPE_COMPILER_IMAGE) pep
 
+validator-build: ## build the one-shot 5-gate validator image (rhodawk-validator:local) from validation/ (PR16)
+	docker build -f validation/Dockerfile.validator -t $(VALIDATOR_IMAGE) validation
+
 scope-compiler-run: ## one-shot compile via compose: make scope-compiler-run HANDLE=https://hackerone.com/acme
 	docker compose run --rm scope-compiler $(HANDLE) --output /out/compiled_scope.json --json
 
@@ -44,13 +48,14 @@ pep-verify: ## standalone PEP verification: build + boot pep/docker-compose.yml,
 stage1-verify: ## Stage 1 live containment gate: build images, boot a sealed per-task PEP + egress proxy, prove zero-leak 3-plane containment and audit verification (zero .env needed)
 	bash scripts/verify_stage1_live.sh
 
-docker-build: ## build artex, artex-runner, artex-worker (profiled), artex-egress-proxy (profiled), pep and scope-compiler images
+docker-build: ## build artex, artex-runner, artex-worker (profiled), artex-egress-proxy (profiled), pep, scope-compiler and validator images
 	docker build -t artex:local .
 	docker build -f Dockerfile.runner -t artex-runner:local .
 	docker build -f Dockerfile.worker -t artex-worker:local .
 	docker build -f Dockerfile.egress-proxy -t artex-egress-proxy:local .
 	$(MAKE) pep-build
 	$(MAKE) scope-compiler-build
+	$(MAKE) validator-build
 
 test-unit: ## go test ./server/... ./sandbox/... ./traffic/... -count=1
 	$(GO) test ./server/... ./sandbox/... ./traffic/... -count=1

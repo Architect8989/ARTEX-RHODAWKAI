@@ -349,7 +349,16 @@ func run() int {
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithAuditRoot(envOr("ARTEX_AUDIT_ROOT", sandbox.DefaultAuditRoot)), server.WithScopeCompiler(scopeCfg), server.WithRequireScopeManifest(requireScope))
+	validatorCfg := server.FindingValidatorConfig{
+		ValidatorRoot: envOr("ARTEX_VALIDATOR_ROOT", ""),
+		SessionRoot:   envOr("ARTEX_VALIDATOR_SESSION_ROOT", filepath.Join(*dataDir, "validator-sessions")),
+		Timeout:       scopeCompilerTimeoutFromEnv("ARTEX_VALIDATOR_TIMEOUT", 60*time.Second),
+	}
+	requirePlatformValidation, err := parseRequirePlatformValidation(os.Getenv("ARTEX_REQUIRE_PLATFORM_VALIDATION"))
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithAuditRoot(envOr("ARTEX_AUDIT_ROOT", sandbox.DefaultAuditRoot)), server.WithScopeCompiler(scopeCfg), server.WithRequireScopeManifest(requireScope), server.WithFindingValidator(validatorCfg), server.WithRequirePlatformValidation(requirePlatformValidation))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -462,6 +471,23 @@ func parseRequireScopeManifest(raw string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("invalid %s=%q (want 1/true/on/yes or 0/false/off/no)", "ARTEX_REQUIRE_SCOPE_MANIFEST", raw)
+	}
+}
+
+// parseRequirePlatformValidation parses ARTEX_REQUIRE_PLATFORM_VALIDATION
+// (Stage 3 PR16). Unset = off: a bare binary keeps the report-ready export
+// lock off; compose enables it explicitly.
+func parseRequirePlatformValidation(raw string) (bool, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "":
+		return false, nil
+	case "0", "false", "off", "no":
+		return false, nil
+	case "1", "true", "on", "yes":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s=%q (want 1/true/on/yes or 0/false/off/no)", "ARTEX_REQUIRE_PLATFORM_VALIDATION", raw)
 	}
 }
 

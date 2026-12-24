@@ -20,7 +20,10 @@ described here.
    Copyright (c) 2026 Claude Bug Bounty Hunter Contributors
    Scope: the network policy proxy (pep/rhodawk) vendored into this
    repository, including its scope contracts, policy engine, DNS/SOCKS5
-   planes, and hash-chained audit log.
+   planes, and hash-chained audit log; and (Stage 3 PR16) the 5-gate
+   non-AI finding validator (validation/rhodawk) — the programmatic
+   validation core (validate_core), its deterministic verifier library,
+   the scope checker contract, and the hash-chained evidence store.
 
 3. Upstream notice carried verbatim from rhodawk-bounty-hunter's NOTICE:
 

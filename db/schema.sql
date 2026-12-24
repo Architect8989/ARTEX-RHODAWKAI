@@ -1377,6 +1377,17 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence_rationale TEXT NOT NULL
 -- lessons still read status. Server whitelist, no CHECK (same as status).
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_state TEXT NOT NULL DEFAULT 'none';
 CREATE INDEX IF NOT EXISTS idx_findings_report_state ON findings (report_state, created_at DESC);
+-- Platform validation verdict (Stage 3 PR16, migration 0043): the single JSON
+-- verdict object the 5-gate non-AI validator (validation/rhodawk) emitted for
+-- this finding, plus when it ran. NULL = never platform-validated. Report
+-- export with ARTEX_REQUIRE_PLATFORM_VALIDATION=true requires the verdict to
+-- be report-ready (status='validated_finding' AND scope_enforced AND
+-- evidence_linked, mirrored by db.PlatformValidation.IsReportReady).
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS platform_validation JSONB NULL;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS platform_validated_at TIMESTAMPTZ NULL;
+CREATE INDEX IF NOT EXISTS idx_findings_platform_validated
+    ON findings (platform_validated_at DESC) WHERE platform_validation IS NOT NULL;
+
 
 CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (
     id TEXT PRIMARY KEY,
