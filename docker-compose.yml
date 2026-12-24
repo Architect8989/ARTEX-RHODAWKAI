@@ -131,6 +131,19 @@ services:
       # ./data host bind covers it). Compiled manifests land here and a task's
       # BOUND manifest is resolved from here at sandbox boot (PR9).
       ARTEX_SCOPE_STAGE_ROOT: /app/data/scope-staging
+      # PR16: the 5-gate non-AI validator. The vendored rhodawk/ python package
+      # ships in the panel image (COPY validation/); the endpoint spawns
+      # python3 -m rhodawk.tools.validate_core with a redacted environment and
+      # persists the verdict into findings.platform_validation.
+      ARTEX_VALIDATOR_ROOT: /app/validation
+      ARTEX_VALIDATOR_SESSION_ROOT: /app/data/validator-sessions
+      ARTEX_VALIDATOR_TIMEOUT: ${ARTEX_VALIDATOR_TIMEOUT:-60s}
+      # Report-ready export lock: with the default true, finding export and the
+      # task report require platform validation (status=validated_finding,
+      # scope_enforced, evidence_linked) per finding — otherwise HTTP 422
+      # REPORT_NOT_READY. Set ARTEX_REQUIRE_PLATFORM_VALIDATION=false in .env
+      # to restore the verification-only gate.
+      ARTEX_REQUIRE_PLATFORM_VALIDATION: ${ARTEX_REQUIRE_PLATFORM_VALIDATION:-true}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -314,6 +327,26 @@ services:
     profiles: ["build-only"]
     volumes:
       - ${ARTEX_SCOPE_STAGE_ROOT:-./data/scope-staging}:/out
+
+  # validator — one-shot 5-gate non-AI finding validator (Stage 3, PR16).
+  # Runs the vendored validation/rhodawk/tools/validate_core.py as non-root
+  # 10003:10003: reads ONE finding JSON from stdin, prints one JSON verdict
+  # object to stdout, and writes its hash-chained evidence record into the
+  # mounted session directory. AI-free by construction (no LLM client, no API
+  # keys, no telemetry). build-only profile: `up` never starts it — invoke it
+  # per validation (the API server's fail-closed Go runner spawns the same
+  # module directly for live traffic):
+  #   docker compose run --rm validator --finding-json - --session-dir /sessions/<id>
+  validator:
+    build:
+      context: ./validation
+      dockerfile: Dockerfile.validator
+    image: rhodawk-validator:local
+    user: "10003:10003"
+    restart: "no"
+    profiles: ["build-only"]
+    volumes:
+      - ${ARTEX_VALIDATOR_SESSION_ROOT:-./data/validator-sessions}:/sessions
 
 networks:
   runner-net:

@@ -1,0 +1,64 @@
+# Dockerfile.validator — one-shot 5-gate non-AI finding validator (Stage 3, PR16).
+#
+# Vendored from the Rhodawk-AI/rhodawk-bounty-hunter validation core (PR16),
+# adapted for the platform repo:
+#   - build context is this validation/ directory, so only the vendored slice
+#     ships in the image (same discipline as pep/docker/Dockerfile.scope-compiler);
+#   - the validator runs as non-root UID/GID 10003:10003 (platform-native
+#     identity, the same user the PEP proxy and scope compiler use);
+#   - KEYLESS and AI-free by construction: no LLM client, no API keys, no
+#     telemetry — the vendored slice is stdlib-only (see validation/pyproject.toml,
+#     installed with --no-deps), reads ONE finding JSON from stdin, prints one
+#     JSON verdict object to stdout, and writes its hash-chained evidence
+#     record into the mounted session directory. It dials the verifier oracle
+#     targets named in the finding payload ONLY (same-origin repro requests),
+#     never a control channel;
+#   - one-shot: every invocation validates one finding into /sessions (a
+#     mounted volume) and exits. No ports, no daemon, restart: "no".
+#
+# Build context MUST be this validation/ directory:
+#   docker build -f validation/Dockerfile.validator -t rhodawk-validator:local validation
+# One-shot usage (root compose, from the repo root):
+#   docker compose run --rm validator --finding-json - --session-dir /sessions/<id>
+# (Mount note: the host session root must be writable by UID/GID 10003 —
+# chown 10003:10003 or chmod 0770 with a matching group — exactly like the
+# scope-compiler's /out staging volume.)
+FROM python:3.12-slim
+
+ARG VALIDATOR_UID=10003
+ENV PYTHONNOUSERSITE=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN groupadd -g "${VALIDATOR_UID}" validator && \
+    useradd -m -u "${VALIDATOR_UID}" -g validator -s /usr/sbin/nologin validator && \
+    mkdir -p /sessions && \
+    chown validator:validator /sessions && \
+    chmod 0700 /sessions
+
+WORKDIR /app
+
+# Install ONLY the vendored validation slice, with --no-deps: the 5-gate core
+# is stdlib-only — the wider dependency set (agent/CLI/scanner stack) belongs
+# to the bounty-hunter image, not this one-shot tool image.
+# rhodawk.tools.credentials is intentionally absent (see
+# validation/pyproject.toml): validator modules carry the guarded ImportError
+# fallbacks for exactly this reduced layout.
+COPY pyproject.toml /app/build-src/
+COPY rhodawk /app/build-src/rhodawk
+RUN python -m pip install --no-cache-dir --no-deps /app/build-src && \
+    rm -rf /app/build-src
+
+# OCI image metadata (vendor = the combined-work fork).
+LABEL org.opencontainers.image.vendor="ARTEX-RHODAWKAI (RhodawkAI validator slice)" \
+      org.opencontainers.image.source="https://github.com/Architect8989/ARTEX-RHODAWKAI" \
+      org.opencontainers.image.licenses="AGPL-3.0"
+
+USER validator
+# Default session anchor: the compose service mounts a volume at /sessions, so
+# a one-shot run writes the hash-chained evidence record where the caller (and
+# the API server's evidence linker) can read it.
+VOLUME ["/sessions"]
+# The module switch is the entrypoint; compose `run` appends the CLI args:
+# --finding-json - --session-dir /sessions/<id>
+ENTRYPOINT ["python3", "-m", "rhodawk.tools.validate_core"]
+CMD ["--help"]

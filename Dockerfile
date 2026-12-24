@@ -324,6 +324,12 @@ RUN groupadd --gid 10001 artex-exec \
        --shell /usr/sbin/nologin artex-exec
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
+# PR16: the vendored 5-gate non-AI validator (validation/rhodawk python
+# package). The runtime image is python-based, so POST
+# /api/exploration/findings/{id}/validate spawns
+# python3 -m rhodawk.tools.validate_core with PYTHONPATH=/app/validation
+# (ARTEX_VALIDATOR_ROOT below) and a redacted environment.
+COPY validation/ /app/validation/
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.

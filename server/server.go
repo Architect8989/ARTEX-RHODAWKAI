@@ -74,7 +74,19 @@ type Server struct {
 	// compiled scope manifest and without a recorded opt-out answers 422
 	// SCOPE_REQUIRED. Default off so DB-free task-creation flows stay unchanged.
 	requireScopeManifest bool
-	jwtKey               []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	// findingValidator configures POST /api/exploration/findings/{id}/validate
+	// (Stage 3 PR16): vendored validator root + evidence-session staging root
+	// + validation timeout. Zero value = not wired up: the endpoint answers
+	// 503 and spawns nothing.
+	findingValidator FindingValidatorConfig
+	// requirePlatformValidation is the PR16 report-ready export lock
+	// (ARTEX_REQUIRE_PLATFORM_VALIDATION, WithRequirePlatformValidation): when
+	// on, finding export and the task report require IsReportReady()
+	// (validated_finding + scope_enforced + evidence_linked) and answer 422
+	// REPORT_NOT_READY otherwise. Default off so bare &Server{} deployments
+	// and every upstream export flow stay unchanged.
+	requirePlatformValidation bool
+	jwtKey                    []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -1023,6 +1035,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.findingAssetTree)
 	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
 	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
+	// PR16: the 5-gate non-AI validator run (503 when not configured).
+	s.handle(mux, "POST /api/exploration/findings/{id}/validate", perm.Authenticated, s.validateFinding)
 	s.registerFindingTraffic(mux)
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
@@ -2970,6 +2984,13 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	fs, err := s.m.pg.ListFindingsForExport(filter, ids)
 	if err != nil {
 		writeErr(w, 500, err.Error())
+		return
+	}
+	// PR16 report-ready export lock (ARTEX_REQUIRE_PLATFORM_VALIDATION):
+	// specific ids must all be report-ready (422 otherwise); batch exports
+	// exclude non-ready findings and 422 only when nothing qualifies.
+	fs, okExport := applyExportReportReadyGate(w, s.requirePlatformValidation, fs, len(ids) > 0)
+	if !okExport {
 		return
 	}
 
@@ -5304,6 +5325,31 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "report unavailable: the finding quality lookup failed, retry")
 			return
 		}
+	}
+	// PR16 report-ready export lock (ARTEX_REQUIRE_PLATFORM_VALIDATION): a
+	// rendered report only carries report-ready findings; 422 when nothing
+	// qualifies and at least one finding was blocked (fail closed — a
+	// never-validated finding is blocked, never silently included).
+	if s.requirePlatformValidation && len(findings) > 0 {
+		kept := make([]*db.Node, 0, len(findings))
+		blocked := 0
+		reasons := []string{}
+		for _, n := range findings {
+			q, hasRow := quality[n.ID]
+			if hasRow && q.ReportReady() {
+				kept = append(kept, n)
+				continue
+			}
+			blocked++
+			if len(reasons) == 0 && hasRow && q.PlatformValidation != nil && len(q.PlatformValidation.RejectionReasons) > 0 {
+				reasons = q.PlatformValidation.RejectionReasons
+			}
+		}
+		if len(kept) == 0 && blocked > 0 {
+			writeReportNotReady(w, reasons)
+			return
+		}
+		findings = kept
 	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
