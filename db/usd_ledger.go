@@ -43,13 +43,21 @@ type USDLedgerEntry struct {
 // InsertUSDLedger appends one metered turn. Best-effort by contract: callers
 // log and continue — a lost ledger row must never break the LLM call it
 // metered (mirrors InsertLLMUsage).
+//
+// task_id/profile_id/provider/model are TEXT NOT NULL DEFAULT ” in migration
+// 0042, so an empty Go string must be inserted as ” verbatim: NULLIF-wrapping
+// the parameter turns ” into SQL NULL and trips the not-null constraint
+// (SQLSTATE 23502) on every failed-turn row that has no profile/provider.
 func (d *DB) InsertUSDLedger(ctx context.Context, e USDLedgerEntry) error {
 	if d == nil {
 		return nil
 	}
+	if e.Status == "" {
+		e.Status = "ok"
+	}
 	_, err := d.ExecContext(ctx, `
 INSERT INTO usd_ledger(task_id, profile_id, provider, model, input_tokens, output_tokens, cost_usd, status, error_msg)
-VALUES (NULLIF($1,''),NULLIF($2,''),NULLIF($3,''),NULLIF($4,''),$5,$6,$7,$8,$9)`,
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 		e.TaskID, e.ProfileID, e.Provider, e.Model,
 		e.InputTokens, e.OutputTokens, e.CostUSD, e.Status, e.ErrorMsg)
 	return err

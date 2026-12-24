@@ -27,6 +27,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"sync"
 
 	"github.com/Autumn-27/norma/llm"
 
@@ -54,7 +55,24 @@ func (e *Engine) usdGateFor(taskID string) *budget.Gate {
 				if pg == nil {
 					return 0, nil
 				}
-				return pg.TaskUSDSpend24h(ctx, taskID)
+				spent, err := pg.TaskUSDSpend24h(ctx, taskID)
+				if err != nil {
+					return 0, err
+				}
+				// WrapProvider.afterTurn books every wrapped turn into BOTH
+				// the ledger window and the breaker's run spend, and the
+				// breaker's balance is additive (window + run) — so this seam
+				// must hand back only the window's non-run part or every turn
+				// would count twice and breach the task at half its cap. The
+				// subtraction clamps at zero (a gate row can age out of the
+				// 24h window while the run counter still holds it).
+				if booked := e.usdGateBooked(taskID); booked > 0 && spent > 0 {
+					spent -= booked
+					if spent < 0 {
+						spent = 0
+					}
+				}
+				return spent, nil
 			},
 			OnSpendError: func(err error) {
 				log.Printf("[usd-budget] task %s: %v", taskID, err)
@@ -85,10 +103,13 @@ func (e *Engine) resolveUSDLimit(taskID string) budget.Limit {
 
 // usdLedgerStore adapts *db.DB to budget.Store (the ledger row types differ
 // between the storage-agnostic governance package and the db projection).
-type usdLedgerStore struct{ pg *db.DB }
+type usdLedgerStore struct {
+	pg     *db.DB
+	engine *Engine // wired by usdStore; advances the run's booked counter on insert
+}
 
 func (s usdLedgerStore) InsertUSDLedger(ctx context.Context, e budget.Entry) error {
-	return s.pg.InsertUSDLedger(ctx, db.USDLedgerEntry{
+	err := s.pg.InsertUSDLedger(ctx, db.USDLedgerEntry{
 		TaskID:       e.TaskID,
 		ProfileID:    e.ProfileID,
 		Provider:     e.Provider,
@@ -99,10 +120,53 @@ func (s usdLedgerStore) InsertUSDLedger(ctx context.Context, e budget.Entry) err
 		Status:       e.Status,
 		ErrorMsg:     e.ErrorMsg,
 	})
+	// A committed booking is now visible in the 24h window AND about to be
+	// recorded in the breaker's run spend (WrapProvider.afterTurn does both);
+	// remember this gate's share so the Spent24h seam and the budget snapshot
+	// can subtract it and count the turn exactly once.
+	if err == nil && s.engine != nil && e.CostUSD > 0 {
+		s.engine.addUSDGateBooking(e.TaskID, e.CostUSD)
+	}
+	return err
 }
 
 func (s usdLedgerStore) TaskUSDSpend24h(ctx context.Context, taskID string) (float64, error) {
 	return s.pg.TaskUSDSpend24h(ctx, taskID)
+}
+
+// usdBookedCounter accumulates the USD one run's gate has already inserted
+// into usd_ledger. Reads happen under the breaker's mutex (the Spent24h seam),
+// writes from gate.book outside it — its own mutex keeps both race-free
+// without ever locking the breaker from the booking side.
+type usdBookedCounter struct {
+	mu  sync.Mutex
+	sum float64
+}
+
+func (c *usdBookedCounter) add(usd float64) {
+	c.mu.Lock()
+	c.sum += usd
+	c.mu.Unlock()
+}
+
+func (c *usdBookedCounter) total() float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sum
+}
+
+// usdGateBooked returns the USD this task's current-run gate has already
+// inserted into usd_ledger (0 without a counter — e.g. before the first wrap).
+func (e *Engine) usdGateBooked(taskID string) float64 {
+	if v, ok := e.usdGateBookings.Load(taskID); ok {
+		return v.(*usdBookedCounter).total()
+	}
+	return 0
+}
+
+func (e *Engine) addUSDGateBooking(taskID string, usd float64) {
+	v, _ := e.usdGateBookings.LoadOrStore(taskID, &usdBookedCounter{})
+	v.(*usdBookedCounter).add(usd)
 }
 
 // usdStore returns the ledger-backed budget.Store (nil without PostgreSQL —
@@ -111,7 +175,7 @@ func (e *Engine) usdStore() budget.Store {
 	if e.m == nil || e.m.pg == nil {
 		return nil
 	}
-	return usdLedgerStore{pg: e.m.pg}
+	return usdLedgerStore{pg: e.m.pg, engine: e}
 }
 
 // usdGateWrap wraps a resolved task provider with the task's USD gate. It is
@@ -265,6 +329,15 @@ func (e *Engine) budgetSnapshot(ctx context.Context, taskID string) (*taskBudget
 	}()
 	if err != nil {
 		return nil, err
+	}
+	// Mirror the breaker's Spent24h seam: the run's own WrapProvider bookings
+	// sit in BOTH the window and the run spend below; subtracting them keeps
+	// spent_24h_usd + run_spend_usd == total_usd single-counted.
+	if booked := e.usdGateBooked(taskID); booked > 0 && spent24h > 0 {
+		spent24h -= booked
+		if spent24h < 0 {
+			spent24h = 0
+		}
 	}
 	run := gate.Breaker().RunSpend()
 	total := spent24h + run

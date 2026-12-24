@@ -20,6 +20,12 @@ func openUSDLedgerDB(t *testing.T) *DB {
 		SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
+	// Every test starts from an empty ledger: the suite shares one Postgres
+	// database, and the platform-wide USDSummaryDaily / /api/usd/summary
+	// assertions would otherwise count rows booked by an earlier test.
+	if _, err := d.Exec(`DELETE FROM usd_ledger`); err != nil {
+		t.Fatalf("clean usd_ledger: %v", err)
+	}
 	return d
 }
 

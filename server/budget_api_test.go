@@ -10,11 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/norma/llm"
 
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/governance/budget"
@@ -104,6 +107,12 @@ func newBudgetFixture(t *testing.T) *budgetFixture {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
+	// Start every fixture from an empty ledger: /api/usd/summary and the
+	// budget endpoint aggregate the shared Postgres usd_ledger, so rows
+	// left behind by an earlier fixture would poison the totals.
+	if _, err := m.pg.Exec(`DELETE FROM usd_ledger`); err != nil {
+		t.Fatalf("clean usd_ledger: %v", err)
+	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: t.Context()}
 	return &budgetFixture{t: t, m: m, s: s, pg: m.pg}
 }
@@ -133,9 +142,16 @@ WHERE task_id=$1 AND cost_usd=$3`, taskID, age.Seconds(), cost); err != nil {
 	}
 }
 
-func (f *budgetFixture) do(handler http.HandlerFunc, method, target string) *httptest.ResponseRecorder {
+// do invokes a handler directly, outside the real ServeMux, so the {id} path
+// wildcard must be filled in by hand (the same SetPathValue pattern as
+// task_egress_test.go): without it r.PathValue("id") is "" and every task
+// handler deterministically 404s no matter what the store contains.
+func (f *budgetFixture) do(handler http.HandlerFunc, method, target string, pathID ...string) *httptest.ResponseRecorder {
 	f.t.Helper()
 	req := httptest.NewRequest(method, target, nil)
+	if len(pathID) > 0 && pathID[0] != "" {
+		req.SetPathValue("id", pathID[0])
+	}
 	rec := httptest.NewRecorder()
 	handler(rec, withPrincipal(req, Principal{UserID: 7, Username: "budget-tester"}))
 	return rec
@@ -159,7 +175,7 @@ func TestTaskBudgetEndpointExactNumbers(t *testing.T) {
 	taskID := f.task(&cap)
 
 	// No ledger rows yet: everything is zero, within budget.
-	snap := decodeBudget(f.t, f.do(f.s.taskBudget, "GET", "/api/tasks/"+taskID+"/budget"))
+	snap := decodeBudget(f.t, f.do(f.s.taskBudget, "GET", "/api/tasks/"+taskID+"/budget", taskID))
 	if snap.TaskID != taskID || snap.Spent24hUSD != 0 || snap.RunSpendUSD != 0 {
 		t.Fatalf("fresh snapshot = %+v", snap)
 	}
@@ -174,7 +190,7 @@ func TestTaskBudgetEndpointExactNumbers(t *testing.T) {
 	f.seed(taskID, 0, "error", 0)
 	f.seed(taskID, 3.00, "ok", 25*time.Hour)
 
-	snap = decodeBudget(f.t, f.do(f.s.taskBudget, "GET", "/api/tasks/"+taskID+"/budget"))
+	snap = decodeBudget(f.t, f.do(f.s.taskBudget, "GET", "/api/tasks/"+taskID+"/budget", taskID))
 	if snap.Spent24hUSD < 2.5-1e-9 || snap.Spent24hUSD > 2.5+1e-9 {
 		t.Fatalf("spent_24h = %v, want 2.50 (the 25h row must be excluded)", snap.Spent24hUSD)
 	}
@@ -188,7 +204,7 @@ func TestTaskBudgetEndpointExactNumbers(t *testing.T) {
 	// Book run spend into the gate: the next snapshot reflects it.
 	gate := f.s.engine.usdGateFor(taskID)
 	gate.Breaker().RecordTurn(1.00)
-	snap = decodeBudget(f.t, f.do(f.s.taskBudget, "GET", "/api/tasks/"+taskID+"/budget"))
+	snap = decodeBudget(f.t, f.do(f.s.taskBudget, "GET", "/api/tasks/"+taskID+"/budget", taskID))
 	if snap.RunSpendUSD != 1.0 {
 		t.Fatalf("run_spend = %v, want 1.00", snap.RunSpendUSD)
 	}
@@ -197,7 +213,7 @@ func TestTaskBudgetEndpointExactNumbers(t *testing.T) {
 	}
 
 	// Unknown task → 404.
-	if rec := f.do(f.s.taskBudget, "GET", "/api/tasks/999999/budget"); rec.Code != http.StatusNotFound {
+	if rec := f.do(f.s.taskBudget, "GET", "/api/tasks/999999/budget", "999999"); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown task budget = %d, want 404", rec.Code)
 	}
 }
@@ -207,7 +223,7 @@ func TestTaskBudgetFlipsBreachedAfterBreach(t *testing.T) {
 	cap := 1.0
 	taskID := f.task(&cap)
 	f.seed(taskID, 1.50, "ok", 0) // spent_24h over the cap
-	snap := decodeBudget(f.t, f.do(f.s.taskBudget, "GET", "/api/tasks/"+taskID+"/budget"))
+	snap := decodeBudget(f.t, f.do(f.s.taskBudget, "GET", "/api/tasks/"+taskID+"/budget", taskID))
 	if snap.WithinBudget || !snap.Breached {
 		t.Fatalf("over-cap snapshot must be within_budget=false, breached=true: %+v", snap)
 	}
@@ -227,6 +243,7 @@ func TestPatchMaxCostUSDContract(t *testing.T) {
 			f.t.Fatal(err)
 		}
 		req := httptest.NewRequest(http.MethodPatch, "/api/tasks/"+taskID, &buf)
+		req.SetPathValue("id", taskID) // direct invocation: the mux normally fills {id}
 		rec := httptest.NewRecorder()
 		f.s.updateTaskMetadata(rec, withPrincipal(req, Principal{UserID: 7, Username: "budget-tester"}))
 		return rec
@@ -378,6 +395,20 @@ func TestSSEBudgetBreachEventAndTerminalTask(t *testing.T) {
 	}
 }
 
+// scriptedUsageLLM books turns through the gate's REAL provider path (the
+// same afterTurn booking every task turn takes — which is what fires the SSE
+// budget_warning at the 80% crossing): Complete returns the scripted usage
+// verbatim, priced by the test's CallMeta.
+type scriptedUsageLLM struct{ usage llm.Usage }
+
+func (p *scriptedUsageLLM) Complete(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.UserText("ok"), "end_turn", p.usage, nil
+}
+
+func (p *scriptedUsageLLM) Stream(_ context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {} // unused: the test books via Complete
+}
+
 func TestSSEBudgetWarningEvent(t *testing.T) {
 	f := newBudgetFixture(t)
 	cap := 1.0
@@ -386,14 +417,36 @@ func TestSSEBudgetWarningEvent(t *testing.T) {
 	ch, unsub := f.s.engine.Broadcaster().Subscribe(taskID)
 	defer unsub()
 
+	// Two gated provider turns priced at $10/$10 per 1M tokens: the first
+	// books $0.50 (50% of the cap — must NOT warn), the second $0.35,
+	// crossing 80% of the $1.00 limit with a $0.85 total. Booking goes
+	// through WrapProvider so the gate's afterTurn hook runs — a bare
+	// Breaker.RecordTurn never reaches the SSE emission, by design.
 	gate := f.s.engine.usdGateFor(taskID)
-	st := gate.Breaker().RecordTurn(0.5)
-	if st.WarningFired {
-		t.Fatal("50% must not warn")
+	fake := &scriptedUsageLLM{}
+	prov := budget.WrapProvider(fake, gate, budget.CallMeta{
+		TaskID:    taskID,
+		ProfileID: "9",
+		Provider:  "openai",
+		Model:     "fake-1",
+		Prices:    func(context.Context) (float64, float64) { return 10, 10 },
+	})
+
+	fake.usage = llm.Usage{InputTokens: 50000} // $0.50
+	if _, _, _, err := prov.Complete(context.Background(), llm.CompletionRequest{}); err != nil {
+		t.Fatalf("50%% turn failed: %v", err)
 	}
-	st = gate.Breaker().RecordTurn(0.35) // 85%
-	if !st.WarningFired {
-		t.Fatal("the 85% crossing must fire the warning")
+	// The event is emitted synchronously inside the booking, so once the
+	// turn returns an empty channel proves 50% did not warn.
+	select {
+	case a := <-ch:
+		t.Fatalf("50%% must not warn, got kind=%s summary=%q", a.Kind, a.Summary)
+	default:
+	}
+
+	fake.usage = llm.Usage{InputTokens: 35000} // +$0.35 → 85% crossing
+	if _, _, _, err := prov.Complete(context.Background(), llm.CompletionRequest{}); err != nil {
+		t.Fatalf("85%% turn failed: %v", err)
 	}
 
 	var got *db.Activity
