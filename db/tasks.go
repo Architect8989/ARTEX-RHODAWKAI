@@ -80,6 +80,10 @@ type Task struct {
 	ScopeOptOutReason string     `json:"scope_opt_out_reason,omitempty"`
 	ScopeOptOutBy     string     `json:"scope_opt_out_by,omitempty"`
 	ScopeOptOutAt     *time.Time `json:"scope_opt_out_at,omitempty"`
+	// MaxCostUSD (PR10) is the task's hard-cost cap for the pre-turn USD
+	// breaker (governance/budget): when set (> 0, finite) it overrides the
+	// PLATFORM_MAX_DAILY_COST_USD platform default. nil = unset.
+	MaxCostUSD *float64 `json:"max_cost_usd,omitempty"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -230,6 +234,9 @@ type TaskCreateOptions struct {
 	// opt-out with a reason. The HTTP layer validates the manifest row and its
 	// staged artifact before this ever reaches the store.
 	ScopeAuthority TaskScopeAuthority
+	// MaxCostUSD (PR10) is the task's hard USD cap; nil = unset (the platform
+	// env/default applies). Must be > 0 and finite (ErrTaskMaxCostInvalid).
+	MaxCostUSD *float64
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -337,14 +344,19 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	}
 	t.ScopeManifestID, t.ScopeOptOutReason, t.ScopeOptOutBy = scopeAuth.ManifestID, scopeAuth.Reason, scopeAuth.By
 	t.ScopeOptOut = scopeAuth.OptOut
+	maxCostUSD, err := clampMaxCostUSD(opts.MaxCostUSD)
+	if err != nil {
+		return nil, err
+	}
+	t.MaxCostUSD = maxCostUSD
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo,
-                  scope_manifest_id, scope_opt_out_reason, scope_opt_out_by, scope_opt_out_at)
+                  scope_manifest_id, scope_opt_out_reason, scope_opt_out_by, scope_opt_out_at, max_cost_usd)
 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
-        CASE WHEN $21::boolean THEN NOW() ELSE NULL END)
+        CASE WHEN $21::boolean THEN NOW() ELSE NULL END, $22)
 RETURNING id, status, paused, created_at`,
 		opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo,
-		nullIfEmpty(scopeAuth.ManifestID), nullIfEmpty(scopeAuth.Reason), nullIfEmpty(scopeAuth.By), scopeAuth.OptOut,
+		nullIfEmpty(scopeAuth.ManifestID), nullIfEmpty(scopeAuth.Reason), nullIfEmpty(scopeAuth.By), scopeAuth.OptOut, maxCostUSD,
 	).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
@@ -564,13 +576,13 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
 description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo,
-COALESCE(scope_manifest_id,''), COALESCE(scope_opt_out_reason,''), COALESCE(scope_opt_out_by,''), scope_opt_out_at`
+COALESCE(scope_manifest_id,''), COALESCE(scope_opt_out_reason,''), COALESCE(scope_opt_out_by,''), scope_opt_out_at, max_cost_usd`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
 	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo,
-		&t.ScopeManifestID, &t.ScopeOptOutReason, &t.ScopeOptOutBy, &t.ScopeOptOutAt); err != nil {
+		&t.ScopeManifestID, &t.ScopeOptOutReason, &t.ScopeOptOutBy, &t.ScopeOptOutAt, &t.MaxCostUSD); err != nil {
 		return nil, err
 	}
 	t.ScopeOptOut = t.ScopeOptOutReason != ""
@@ -637,6 +649,9 @@ type TaskPatch struct {
 	ScopeManifestID   *string
 	ScopeOptOut       *bool
 	ScopeOptOutReason *string
+	// MaxCostUSD (PR10) patches the task's hard USD cap; nil = leave unchanged.
+	// A present value must be > 0 and finite (ErrTaskMaxCostInvalid → HTTP 400).
+	MaxCostUSD *float64
 }
 
 // UpdateTask applies a metadata patch and records target gate and Turbo mode
@@ -722,40 +737,49 @@ func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
 	if _, err := normalizeTaskScopePatch(patch); err != nil {
 		return nil, err
 	}
+	maxCostUSD, err := clampMaxCostUSD(patch.MaxCostUSD)
+	if err != nil {
+		return nil, err
+	}
+	patch.MaxCostUSD = maxCostUSD
 	// $11 = manifest patch present, $12 = manifest id, $13 = opt-out patch
 	// present, $14 = opt-out reason, $15 = opt-out by. The two authorities are
 	// mutually exclusive: setting one clears the other's columns.
+	// $16/$17 = PR10 max_cost_usd patch present/value (nil = leave unchanged;
+	// a present value is validated > 0 finite at the store boundary).
 	task, err := scanTask(q.QueryRow(`UPDATE tasks SET
-	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
-	pinned_at = CASE
-		WHEN $4::boolean IS NULL THEN pinned_at
-		WHEN $4::boolean THEN COALESCE(pinned_at, now())
-		ELSE NULL
-	END,
-	plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
-	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
-	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END,
-	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END,
-	scope_manifest_id = CASE
-		WHEN $11::boolean THEN NULLIF($12,'')
-		WHEN $13::boolean THEN NULL
-		ELSE scope_manifest_id END,
-	scope_opt_out_reason = CASE
-		WHEN $11::boolean THEN NULL
-		WHEN $13::boolean THEN NULLIF($14,'')
-		ELSE scope_opt_out_reason END,
-	scope_opt_out_by = CASE
-		WHEN $11::boolean THEN NULL
-		WHEN $13::boolean THEN NULLIF($15,'')
-		ELSE scope_opt_out_by END,
-	scope_opt_out_at = CASE
-		WHEN $11::boolean THEN NULL
-		WHEN $13::boolean AND COALESCE($14,'') <> '' THEN now()
-		ELSE scope_opt_out_at END
+        name = CASE WHEN $2::boolean THEN $3 ELSE name END,
+        pinned_at = CASE
+                WHEN $4::boolean IS NULL THEN pinned_at
+                WHEN $4::boolean THEN COALESCE(pinned_at, now())
+                ELSE NULL
+        END,
+        plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
+        target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
+        target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END,
+        turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END,
+        max_cost_usd = CASE WHEN $16::boolean THEN $17 ELSE max_cost_usd END,
+        scope_manifest_id = CASE
+                WHEN $11::boolean THEN NULLIF($12,'')
+                WHEN $13::boolean THEN NULL
+                ELSE scope_manifest_id END,
+        scope_opt_out_reason = CASE
+                WHEN $11::boolean THEN NULL
+                WHEN $13::boolean THEN NULLIF($14,'')
+                ELSE scope_opt_out_reason END,
+        scope_opt_out_by = CASE
+                WHEN $11::boolean THEN NULL
+                WHEN $13::boolean THEN NULLIF($15,'')
+                ELSE scope_opt_out_by END,
+        scope_opt_out_at = CASE
+                WHEN $11::boolean THEN NULL
+                WHEN $13::boolean AND COALESCE($14,'') <> '' THEN now()
+                ELSE scope_opt_out_at END
 WHERE id=$1 AND deleted_at IS NULL
 RETURNING `+taskCols,
 		id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.Turbo != nil, patch.Turbo,
-		patch.ScopeManifestID != nil, derefString(patch.ScopeManifestID), derefBool(patch.ScopeOptOut), derefString(patch.ScopeOptOutReason), patch.ChangedBy))
+		patch.ScopeManifestID != nil, derefString(patch.ScopeManifestID), derefBool(patch.ScopeOptOut), derefString(patch.ScopeOptOutReason), patch.ChangedBy,
+		patch.MaxCostUSD != nil, derefFloat64(patch.MaxCostUSD)))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -791,6 +815,15 @@ func derefString(p *string) string {
 func derefBool(p *bool) bool {
 	if p == nil {
 		return false
+	}
+	return *p
+}
+
+// derefFloat64 maps a nil float64 pointer to 0 for the CASE parameters (the
+// CASE guard is always paired with the present-flag, so 0 never lands in a row).
+func derefFloat64(p *float64) float64 {
+	if p == nil {
+		return 0
 	}
 	return *p
 }

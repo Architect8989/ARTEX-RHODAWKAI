@@ -926,6 +926,9 @@ func (s *Server) apiRoutes() *apiMux {
 	// fail-closed Go-side SHA-256 re-verification.
 	s.handle(mux, "POST /api/scope/compile", perm.Authenticated, s.scopeCompile)
 	s.handle(mux, "GET /api/scope/manifests", perm.Authenticated, s.listScopeManifests)
+	// Stage 2 PR11: per-task budget snapshot + platform USD summary (Screen 6).
+	s.handle(mux, "GET /api/tasks/{id}/budget", perm.Authenticated, s.taskBudget)
+	s.handle(mux, "GET /api/usd/summary", perm.Authenticated, s.usdSummary)
 	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
 	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
@@ -2044,6 +2047,10 @@ type createTaskReq struct {
 	ScopeManifestID   string `json:"scope_manifest_id,omitempty"`
 	ScopeOptOut       bool   `json:"scope_opt_out,omitempty"`
 	ScopeOptOutReason string `json:"scope_opt_out_reason,omitempty"`
+	// MaxCostUSD (PR11) is the task's optional hard USD cap for the pre-turn
+	// breaker; omitted/null = the platform default applies. A present value
+	// must be > 0 and finite (400 otherwise).
+	MaxCostUSD *float64 `json:"max_cost_usd,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2114,6 +2121,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// PR11: the optional per-task hard-cost cap. <= 0 / NaN / Inf → 400.
+	maxCostUSD, ok := decodeMaxCostPatch(w, req.MaxCostUSD)
+	if !ok {
+		return
+	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2132,6 +2144,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 		ScopeAuthority: scopeAuth,
+		MaxCostUSD:     maxCostUSD,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

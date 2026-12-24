@@ -163,6 +163,10 @@ type Engine struct {
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
+	// usdBudgets (PR10): taskID -> *budget.Gate, the USD hard-breaker gate of
+	// the current run. Reset with the token ledger: resetSettledRun (revive)
+	// and the deletion cleanup drop it so a new run starts from run spend 0.
+	usdBudgets sync.Map
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
@@ -441,6 +445,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.usdBudgets.Delete(taskID)
 	e.timeoutMu.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)

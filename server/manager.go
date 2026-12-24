@@ -80,16 +80,20 @@ type Task struct {
 	DeadlineAt           int64    `json:"deadline_at,omitempty"`
 	// Scope authority (PR8): the bound compiled manifest XOR the recorded
 	// opt-out, mirrored from the tasks row. ScopeOptOut is derived.
-	ScopeManifestID   string                 `json:"scope_manifest_id,omitempty"`
-	ScopeOptOut       bool                   `json:"scope_opt_out,omitempty"`
-	ScopeOptOutReason string                 `json:"scope_opt_out_reason,omitempty"`
-	ScopeOptOutBy     string                 `json:"scope_opt_out_by,omitempty"`
-	ScopeOptOutAt     int64                  `json:"scope_opt_out_at,omitempty"` // unix seconds, 0 = unset
-	Store             *pgdb.ExplorationStore `json:"-"`
-	Guard             *guard.Guard           `json:"-"`
-	TargetGuard       *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
-	notify            chan struct{}
-	lifecycleMu       sync.RWMutex
+	ScopeManifestID   string `json:"scope_manifest_id,omitempty"`
+	ScopeOptOut       bool   `json:"scope_opt_out,omitempty"`
+	ScopeOptOutReason string `json:"scope_opt_out_reason,omitempty"`
+	ScopeOptOutBy     string `json:"scope_opt_out_by,omitempty"`
+	ScopeOptOutAt     int64  `json:"scope_opt_out_at,omitempty"` // unix seconds, 0 = unset
+	// MaxCostUSD (PR10): the task's hard USD cap (nil = platform default),
+	// mirrored from the tasks row; the USD breaker re-reads it per turn so a
+	// PATCH takes effect without a restart.
+	MaxCostUSD  *float64               `json:"max_cost_usd,omitempty"`
+	Store       *pgdb.ExplorationStore `json:"-"`
+	Guard       *guard.Guard           `json:"-"`
+	TargetGuard *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
+	notify      chan struct{}
+	lifecycleMu sync.RWMutex
 	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
 	localPauseIncomplete bool
 	llmMu                sync.RWMutex
@@ -204,6 +208,16 @@ type taskLLMState struct {
 }
 
 func cloneInt64Ptr(value *int64) *int64 {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+// cloneFloatPtr copies a *float64 (the PR10 max_cost_usd cap is mirrored into
+// live tasks without sharing storage with the pg row).
+func cloneFloatPtr(value *float64) *float64 {
 	if value == nil {
 		return nil
 	}
@@ -1275,6 +1289,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		ScopeManifestID: pt.ScopeManifestID, ScopeOptOut: pt.ScopeOptOut,
 		ScopeOptOutReason: pt.ScopeOptOutReason, ScopeOptOutBy: pt.ScopeOptOutBy,
 		ScopeOptOutAt: unixOrZero(pt.ScopeOptOutAt),
+		MaxCostUSD:    cloneFloatPtr(pt.MaxCostUSD),
 		Store:         store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}
@@ -1366,6 +1381,9 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	task.ScopeOptOutReason = updated.ScopeOptOutReason
 	task.ScopeOptOutBy = updated.ScopeOptOutBy
 	task.ScopeOptOutAt = unixOrZero(updated.ScopeOptOutAt)
+	// PR11: mirror the hard-cost cap; the breaker's limit func re-reads the
+	// live task per check, so the new cap gates the very next turn.
+	task.MaxCostUSD = cloneFloatPtr(updated.MaxCostUSD)
 	// Live switch (#86): runRound reads the flag per round, so the next
 	// planning round (edge or heartbeat) already respects the new value.
 	task.PlanQuietMode = updated.PlanQuietMode
