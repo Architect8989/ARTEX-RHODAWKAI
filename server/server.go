@@ -65,7 +65,11 @@ type Server struct {
 	// auditRoot is the read-only root GET /api/audit/{task}/verify resolves
 	// task PEP ledgers under (ARTEX_AUDIT_ROOT); empty disables lookup (404).
 	auditRoot string
-	jwtKey    []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	// scopeCompiler configures POST /api/scope/compile (Stage 2 PR7):
+	// pep module root + manifest staging root + compile timeout. Zero
+	// value = not wired up: the endpoint answers 503 and spawns nothing.
+	scopeCompiler ScopeCompilerConfig
+	jwtKey        []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -912,6 +916,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
 	// PR5: PEP audit-chain verification for a task (ledger under ARTEX_AUDIT_ROOT).
 	s.handle(mux, "GET /api/audit/{task}/verify", perm.Authenticated, s.auditVerify)
+	// Stage 2 PR7: compile a program scope into the hash-sealed
+	// CompiledScopeManifest via the vendored python compiler, with
+	// fail-closed Go-side SHA-256 re-verification.
+	s.handle(mux, "POST /api/scope/compile", perm.Authenticated, s.scopeCompile)
 	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
 	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
