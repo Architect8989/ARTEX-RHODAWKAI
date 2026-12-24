@@ -33,6 +33,9 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		PlanQuietMode *bool   `json:"plan_quiet_mode"`
 		TargetGate    *bool   `json:"target_gate"`
 		Turbo         *bool   `json:"turbo"`
+		// MaxCostUSD (PR11) patches the task's hard USD cap; nil = unchanged,
+		// a present value must be > 0 and finite (400 otherwise).
+		MaxCostUSD *float64 `json:"max_cost_usd"`
 		taskScopePatchReq
 	}
 	if err := decode(w, r, &request); err != nil {
@@ -45,8 +48,8 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hasScopePatch := request.taskScopePatchReq != taskScopePatchReq{}
-	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil && !hasScopePatch {
-		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate, turbo or the scope authority fields must be provided")
+	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil && request.MaxCostUSD == nil && !hasScopePatch {
+		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate, turbo, max_cost_usd or the scope authority fields must be provided")
 		return
 	}
 	var patch db.TaskPatch
@@ -63,6 +66,14 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		request.Name = &name
 	}
 	patch = db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate, Turbo: request.Turbo}
+	// PR11: the optional hard-cost cap. <= 0 / NaN / Inf → 400.
+	if request.MaxCostUSD != nil {
+		maxCostUSD, ok := decodeMaxCostPatch(w, request.MaxCostUSD)
+		if !ok {
+			return
+		}
+		patch.MaxCostUSD = maxCostUSD
+	}
 	if patch.TargetGate != nil || patch.Turbo != nil {
 		patch.ChangedBy = s.approver(r)
 		patch.ClientIP = clientIP(r, s.trustedProxies)

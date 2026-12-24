@@ -224,6 +224,9 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	if prov, cfg, id, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		sel.provider, sel.retry = prov, cfg.Retry
 		sel.healthProfileID = healthIDFor(prov, id)
+		// PR10: the USD hard breaker gates every resolved provider, so
+		// each turn checks spent_24h + run_spend before dispatch.
+		sel.provider = r.s.usdGateWrap(r.taskID, id, cfg, prov)
 		return sel, nil
 	}
 	if len(pt.LLMProfileIDs) > 0 {
@@ -242,6 +245,9 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 		}
 		sel.provider, sel.retry = prov, cfg.Retry
 		sel.healthProfileID = sel.profileID // chain selections never go through the Pool
+		// PR10: the USD hard breaker wraps the chain provider below the
+		// failover machinery (each physical attempt is gated and booked).
+		sel.provider = r.s.usdGateWrap(r.taskID, sel.profileID, cfg, prov)
 		return sel, nil
 	}
 	prov, cfg, id, ok := r.s.globalProviderWithProfile()
@@ -250,6 +256,8 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	}
 	sel.provider, sel.retry = prov, cfg.Retry
 	sel.healthProfileID = healthIDFor(prov, id)
+	// PR10: the USD hard breaker also gates the global fallback path.
+	sel.provider = r.s.usdGateWrap(r.taskID, id, cfg, prov)
 	return sel, nil
 }
 
@@ -372,7 +380,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		for attempt := 0; ; attempt++ {
 			msg, sr, usage, callErr = selection.provider.Complete(ctx, req)
 			total.Add(usage)
-			if hooks.recordHealth != nil {
+			if hooks.recordHealth != nil && !isUSDBudgetError(callErr) {
+				// PR10: a hard-breaker refusal is not a provider fault — it must
+				// not count against the profile's circuit breaker health.
 				hooks.recordHealth(ctx, selection.healthProfileID, false, false, callErr)
 			}
 			if callErr != nil && ctx.Err() == nil &&
@@ -390,6 +400,13 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if callErr == nil {
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
+		}
+		// PR10: a USD hard-breaker refusal is terminal for the task, not a
+		// provider fault — never retry, never escalate the profile chain. The
+		// breach path (hard-terminal settle + SSE + exec cancel) already fired
+		// inside the gate; surface the typed error untouched.
+		if isUSDBudgetError(callErr) {
+			return llm.Message{}, "", total, callErr
 		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
@@ -499,7 +516,8 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
-				if hooks.recordHealth != nil {
+				if hooks.recordHealth != nil && !isUSDBudgetError(streamErr) {
+					// PR10: a hard-breaker refusal is not a provider fault.
 					hooks.recordHealth(ctx, selection.healthProfileID, true, committed, streamErr)
 				}
 				if streamErr != nil && !committed {
@@ -531,6 +549,13 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
+				return
+			}
+			// PR10: a USD hard-breaker refusal is terminal for the task, not
+			// a provider fault — never retry, never escalate the profile
+			// chain; the breach path already fired inside the gate.
+			if isUSDBudgetError(streamErr) {
+				yield(llm.StreamEvent{}, streamErr)
 				return
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive

@@ -78,6 +78,9 @@ type TaskDTO struct {
 	ScopeOptOutReason string `json:"scope_opt_out_reason,omitempty"`
 	ScopeOptOutBy     string `json:"scope_opt_out_by,omitempty"`
 	ScopeOptOutAt     string `json:"scope_opt_out_at,omitempty"`
+	// MaxCostUSD (PR11): the task's hard USD cap; omitted = the platform
+	// env/default limit (PLATFORM_MAX_DAILY_COST_USD, $5.00) applies.
+	MaxCostUSD *float64 `json:"max_cost_usd,omitempty"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -194,6 +197,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		ScopeOptOutReason:   t.ScopeOptOutReason,
 		ScopeOptOutBy:       t.ScopeOptOutBy,
 		ScopeOptOutAt:       unixOrEmpty(t.ScopeOptOutAt),
+		MaxCostUSD:          t.MaxCostUSD,
 	}
 }
 

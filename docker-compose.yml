@@ -101,6 +101,12 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      # PR10: the pre-turn USD hard breaker. Every model turn is priced and
+      # gated against the rolling 24-hour usd_ledger spend; a breach stops the
+      # task hard-terminal (end_reason=budget) BEFORE the next LLM request is
+      # dispatched. Default cap when unset: $5.00. Per-task tasks.max_cost_usd
+      # (POST/PATCH /api/tasks max_cost_usd) overrides this value.
+      PLATFORM_MAX_DAILY_COST_USD: ${PLATFORM_MAX_DAILY_COST_USD:-}
       # Agent execution runs in disposable per-task worker containers. The
       # runner is part of this compose file; its token must be set in .env.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}

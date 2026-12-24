@@ -163,6 +163,19 @@ type Engine struct {
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
+	// usdBudgets (PR10): taskID -> *budget.Gate, the USD hard-breaker gate of
+	// the current run. Reset with the token ledger: resetSettledRun (revive)
+	// and the deletion cleanup drop it so a new run starts from run spend 0.
+	usdBudgets sync.Map
+
+	// usdGateBookings (PR10): taskID -> *usdBookedCounter, the USD this run's
+	// gate has ALREADY inserted into usd_ledger through WrapProvider.afterTurn.
+	// The breaker's balance is additive (24h ledger window + run spend) and
+	// every wrapped turn lands in BOTH, so the ledger seam and the budget
+	// snapshot subtract this counter to count each booked turn exactly once.
+	// It lives and dies with the gate (same reset sites), so a revived run
+	// counts the full window again.
+	usdGateBookings sync.Map
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
@@ -441,6 +454,8 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.usdBudgets.Delete(taskID)
+	e.usdGateBookings.Delete(taskID)
 	e.timeoutMu.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)

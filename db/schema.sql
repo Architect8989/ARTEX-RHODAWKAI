@@ -631,6 +631,30 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_manifest_id TEXT NULL REFERENCE
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_opt_out_reason TEXT NULL;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_opt_out_by TEXT NULL;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_opt_out_at TIMESTAMPTZ NULL;
+
+-- usd_ledger (PR10): one row per metered LLM turn; cost_usd = 0 with
+-- status='error' for failed calls (BUG-007: never book token cost on a failed
+-- completion). The pre-turn hard breaker sums the rolling 24-hour window
+-- against tasks.max_cost_usd or PLATFORM_MAX_DAILY_COST_USD ($5.00 default).
+CREATE TABLE IF NOT EXISTS usd_ledger (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       TEXT NOT NULL,
+    profile_id    TEXT NOT NULL DEFAULT '',
+    provider      TEXT NOT NULL DEFAULT '',
+    model         TEXT NOT NULL DEFAULT '',
+    input_tokens  BIGINT NOT NULL DEFAULT 0,
+    output_tokens BIGINT NOT NULL DEFAULT 0,
+    cost_usd      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    status        TEXT NOT NULL DEFAULT 'ok',
+    error_msg     TEXT NOT NULL DEFAULT '',
+    recorded_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_usd_ledger_task_recorded
+    ON usd_ledger (task_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usd_ledger_recorded
+    ON usd_ledger (recorded_at DESC);
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS max_cost_usd DOUBLE PRECISION NULL;
+
 CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category_id, created_at DESC)
     WHERE deleted_at IS NULL AND category_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_pinned ON tasks(pinned_at DESC)

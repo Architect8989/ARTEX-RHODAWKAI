@@ -71,6 +71,13 @@ var (
 		"The backend process received SIGINT or SIGTERM and is restarting, updating, or shutting down. All running agents are cancelled; after restart, leftover running intents are reset to open and executed again")
 	AbortRunHardTimeout = cause("run_hard_timeout", "The per-run hard timeout backstop fired",
 		"A single run exceeded the soft wall-clock budget plus the extra grace, meaning a model request or a tool did not return for a long time, so normal turn-boundary wrap-up could not run. Focus on the last unreturned tool call before the interruption")
+
+	// USD hard breaker (PR10): the pre-turn cost gate refused a turn because
+	// spent_24h + run_spend reached the task's max_cost_usd (or the platform
+	// default). The gate marked the task hard-terminal (end_reason=budget)
+	// BEFORE cancelling, so this cancellation never re-settles the task.
+	AbortUSDBudgetBreached = cause("usd_budget_breached", "The USD hard-cost breaker tripped",
+		"The task's rolling 24-hour USD spend (plus this run's booked spend) reached max_cost_usd, so the pre-turn hard breaker refused the next model call and stopped the task hard-terminal (end_reason=budget). Raise the cap on the task (max_cost_usd) or PLATFORM_MAX_DAILY_COST_USD and revive to continue")
 )
 
 // AbortReason resolves the named cause attached to a cancelled run context.
