@@ -82,7 +82,7 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 		}
 		seenTask[id] = true
 		out.TaskIDs = append(out.TaskIDs, id)
-		info, err := taskSandboxRunInfoChecked(pg, "", strconv.FormatInt(id, 10))
+		info, err := taskSandboxRunInfoChecked(pg, "", strconv.FormatInt(id, 10), "")
 		if err != nil {
 			return EgressGuardScope{}, fmt.Errorf("task %d: read scope: %w", id, err)
 		}

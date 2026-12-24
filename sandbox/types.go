@@ -90,6 +90,13 @@ const (
 	// (128 KiB) with E2BIG, which would keep the proxy from starting.
 	MaxDenyEnvBytes = 120 << 10
 
+	// MaxScopeManifestBytes bounds ScopeManifestBytes (PR9): the sealed
+	// compiled manifest a task is bound to, transported panel → runner.
+	// A real compiled manifest is a few KiB (pattern lists); the bound
+	// stays far under the runner's exec body cap while refusing anything
+	// that is not a manifest.
+	MaxScopeManifestBytes = 512 << 10
+
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
 	LabelManagedBy = "artex.managed_by"
@@ -193,6 +200,18 @@ type ExecRequest struct {
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
 	DenyRules    []DenyRule        `json:"deny_rules,omitempty"`
+	// ScopeManifestBytes, when set, is the sealed CompiledScopeManifest the
+	// task is BOUND to (PR9): the panel loaded it from the scope_manifests
+	// staging under os.Root containment and re-verified its SHA-256 against
+	// the database row. The runner re-verifies the bytes against
+	// ScopeManifestSHA256 BEFORE staging anything and refuses to start the
+	// PEP/worker on any mismatch (fail closed, no fallback). Empty = the
+	// legacy PR3 path (the runner compiles the manifest from the scope
+	// lists below), byte-for-byte unchanged.
+	ScopeManifestBytes []byte `json:"scope_manifest_bytes,omitempty"`
+	// ScopeManifestSHA256 is the expected full 64-hex SHA-256 of
+	// ScopeManifestBytes as recorded in scope_manifests.manifest_sha256.
+	ScopeManifestSHA256 string `json:"scope_manifest_sha256,omitempty"`
 	// Capture is set while traffic capture is on. A runner configured with a
 	// capture upstream then records the task's proxied HTTP(S) traffic and the
 	// worker trusts the recording CA; otherwise it only drops the panel's CA

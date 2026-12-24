@@ -217,13 +217,15 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 		return ctx
 	}
 	var pg *db.DB
+	stageRoot := ""
 	if e.m != nil {
 		pg = e.m.pg
+		stageRoot = e.m.scopeStageRoot
 	}
-	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID, stageRoot)
 	if pg != nil {
 		info.ResolveScope = func() ([]string, []string) {
-			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID, stageRoot)
 			return fresh.ScopeDomains, fresh.ScopeCIDRs
 		}
 	}
@@ -1006,7 +1008,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	// those calls must not append another warning.
 	if e.sandboxMode == sandbox.ModeRequired && e.m != nil && t.Store != nil {
 		if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
-			if msg := emptyEgressScopeWarning(e.m.pg, tid, taskSandboxRunInfo(e.m.pg, e.sandboxDataDir, t.ID)); msg != "" {
+			if msg := emptyEgressScopeWarning(e.m.pg, tid, taskSandboxRunInfo(e.m.pg, e.sandboxDataDir, t.ID, e.m.scopeStageRoot)); msg != "" {
 				log.Printf("[sandbox] task %s: %s", t.ID, msg)
 				_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: msg})
 			}

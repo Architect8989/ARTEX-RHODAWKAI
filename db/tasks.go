@@ -72,6 +72,14 @@ type Task struct {
 	TaskMode            string   `json:"task_mode"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
+	// Scope authority (PR8): the task is bound to one compiled scope manifest
+	// (scope_manifests) OR carries a recorded operator opt-out. ScopeOptOut is
+	// derived (reason != "") and never stored.
+	ScopeManifestID   string     `json:"scope_manifest_id,omitempty"`
+	ScopeOptOut       bool       `json:"scope_opt_out,omitempty"`
+	ScopeOptOutReason string     `json:"scope_opt_out_reason,omitempty"`
+	ScopeOptOutBy     string     `json:"scope_opt_out_by,omitempty"`
+	ScopeOptOutAt     *time.Time `json:"scope_opt_out_at,omitempty"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -217,6 +225,11 @@ type TaskCreateOptions struct {
 	// caller task itself holds operator-approved links to; with no task caller
 	// nothing is auto-approved (#841, review 6154399166).
 	CompanyScopeCallerID int64
+	// ScopeAuthority records the task's scope authority at creation (PR8): a
+	// bound compiled manifest (ScopeAuthority.ManifestID) XOR an operator
+	// opt-out with a reason. The HTTP layer validates the manifest row and its
+	// staged artifact before this ever reaches the store.
+	ScopeAuthority TaskScopeAuthority
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -318,10 +331,21 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	} else {
 		t.TargetGate = hasScope
 	}
+	scopeAuth, err := normalizeTaskScopeAuthority(opts.ScopeAuthority)
+	if err != nil {
+		return nil, err
+	}
+	t.ScopeManifestID, t.ScopeOptOutReason, t.ScopeOptOutBy = scopeAuth.ManifestID, scopeAuth.Reason, scopeAuth.By
+	t.ScopeOptOut = scopeAuth.OptOut
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo,
+                  scope_manifest_id, scope_opt_out_reason, scope_opt_out_by, scope_opt_out_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
+        CASE WHEN $21::boolean THEN NOW() ELSE NULL END)
+RETURNING id, status, paused, created_at`,
+		opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo,
+		nullIfEmpty(scopeAuth.ManifestID), nullIfEmpty(scopeAuth.Reason), nullIfEmpty(scopeAuth.By), scopeAuth.OptOut,
+	).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
@@ -539,14 +563,17 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo,
+COALESCE(scope_manifest_id,''), COALESCE(scope_opt_out_reason,''), COALESCE(scope_opt_out_by,''), scope_opt_out_at`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo,
+		&t.ScopeManifestID, &t.ScopeOptOutReason, &t.ScopeOptOutBy, &t.ScopeOptOutAt); err != nil {
 		return nil, err
 	}
+	t.ScopeOptOut = t.ScopeOptOutReason != ""
 	if len(rawRiskClasses) > 0 {
 		_ = json.Unmarshal(rawRiskClasses, &t.CoverageRiskClasses)
 	}
@@ -602,6 +629,14 @@ type TaskPatch struct {
 	Turbo     *bool
 	ChangedBy string
 	ClientIP  string
+	// Scope authority (PR8); nil = leave unchanged. ScopeManifestID binds the
+	// task to a verified manifest row (and clears a recorded opt-out);
+	// ScopeOptOut=true with a non-empty ScopeOptOutReason records the opt-out
+	// (and clears a binding). The HTTP layer verifies the manifest row and its
+	// staged artifact before this reaches the store.
+	ScopeManifestID   *string
+	ScopeOptOut       *bool
+	ScopeOptOutReason *string
 }
 
 // UpdateTask applies a metadata patch and records target gate and Turbo mode
@@ -684,6 +719,12 @@ func recordTurboChange(d *DB, tx *sql.Tx, explorationID, taskID int64, before, a
 }
 
 func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
+	if _, err := normalizeTaskScopePatch(patch); err != nil {
+		return nil, err
+	}
+	// $11 = manifest patch present, $12 = manifest id, $13 = opt-out patch
+	// present, $14 = opt-out reason, $15 = opt-out by. The two authorities are
+	// mutually exclusive: setting one clears the other's columns.
 	task, err := scanTask(q.QueryRow(`UPDATE tasks SET
 	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
 	pinned_at = CASE
@@ -694,9 +735,27 @@ func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
 	plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
 	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
 	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END,
-	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END
+	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END,
+	scope_manifest_id = CASE
+		WHEN $11::boolean THEN NULLIF($12,'')
+		WHEN $13::boolean THEN NULL
+		ELSE scope_manifest_id END,
+	scope_opt_out_reason = CASE
+		WHEN $11::boolean THEN NULL
+		WHEN $13::boolean THEN NULLIF($14,'')
+		ELSE scope_opt_out_reason END,
+	scope_opt_out_by = CASE
+		WHEN $11::boolean THEN NULL
+		WHEN $13::boolean THEN NULLIF($15,'')
+		ELSE scope_opt_out_by END,
+	scope_opt_out_at = CASE
+		WHEN $11::boolean THEN NULL
+		WHEN $13::boolean AND COALESCE($14,'') <> '' THEN now()
+		ELSE scope_opt_out_at END
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.Turbo != nil, patch.Turbo))
+RETURNING `+taskCols,
+		id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.Turbo != nil, patch.Turbo,
+		patch.ScopeManifestID != nil, derefString(patch.ScopeManifestID), derefBool(patch.ScopeOptOut), derefString(patch.ScopeOptOutReason), patch.ChangedBy))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -704,6 +763,36 @@ RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.Pla
 		return nil, err
 	}
 	return task, nil
+}
+
+// normalizeTaskScopePatch validates the optional scope-authority fields of a
+// metadata patch. The two authorities may never co-exist in one patch
+// (ErrScopeBindingConflict); an opt-out requires its reason.
+func normalizeTaskScopePatch(patch TaskPatch) (TaskPatch, error) {
+	if patch.ScopeManifestID != nil && patch.ScopeOptOut != nil && *patch.ScopeOptOut {
+		return patch, ErrScopeBindingConflict
+	}
+	if patch.ScopeOptOut != nil && *patch.ScopeOptOut &&
+		(patch.ScopeOptOutReason == nil || *patch.ScopeOptOutReason == "") {
+		return patch, ErrScopeOptOutRequiresReason
+	}
+	return patch, nil
+}
+
+// derefString maps a nil string pointer to "" for the CASE parameters.
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// derefBool maps a nil bool pointer to false for the CASE parameters.
+func derefBool(p *bool) bool {
+	if p == nil {
+		return false
+	}
+	return *p
 }
 
 // GetTask returns one alive task (nil if not found/deleted).

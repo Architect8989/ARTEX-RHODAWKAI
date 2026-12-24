@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -214,6 +215,24 @@ func ValidateExecRequest(req *ExecRequest) error {
 		}
 		if n := len("ARTEX_DENY_RULES=") + len(raw); n > MaxDenyEnvBytes {
 			return fmt.Errorf("%w: deny_rules serialize to %d bytes; ARTEX_DENY_RULES must stay below %d bytes (Linux MAX_ARG_STRLEN)", ErrBadRequest, n, MaxDenyEnvBytes)
+		}
+	}
+	// PR9: a sealed compiled manifest travels with its expected SHA-256 —
+	// both or neither, full 64-hex digest, size-bounded. The bytes are NOT
+	// verified here (that is stageTaskPEPManifest's fail-closed job against
+	// the embedded hash); this only rejects structurally invalid requests.
+	if len(req.ScopeManifestBytes) > 0 || req.ScopeManifestSHA256 != "" {
+		if len(req.ScopeManifestBytes) == 0 {
+			return fmt.Errorf("%w: scope_manifest_sha256 without scope_manifest_bytes", ErrBadRequest)
+		}
+		if len(req.ScopeManifestSHA256) != 64 {
+			return fmt.Errorf("%w: scope_manifest_sha256 must be a full 64-character hex digest", ErrBadRequest)
+		}
+		if _, err := hex.DecodeString(strings.ToLower(req.ScopeManifestSHA256)); err != nil {
+			return fmt.Errorf("%w: scope_manifest_sha256 is not valid hex", ErrBadRequest)
+		}
+		if len(req.ScopeManifestBytes) > MaxScopeManifestBytes {
+			return fmt.Errorf("%w: scope_manifest_bytes exceeds %d bytes", ErrBadRequest, MaxScopeManifestBytes)
 		}
 	}
 	if err := validateCapture(req.Capture); err != nil {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -106,15 +108,19 @@ func (s *Server) releaseTaskSandbox(ctx context.Context, taskID string) error {
 
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
 // domains and CIDRs for the per-task egress proxy) from PostgreSQL.
-func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
+// scopeStageRoot is the scope-compile staging root (PR9): when non-empty, a
+// task bound to a compiled scope manifest carries the verified sealed manifest
+// bytes in the run info. Legacy callers (egress-guard export tooling) pass ""
+// and simply get no binding; the exec paths always pass the real root.
+func taskSandboxRunInfo(pg *db.DB, dataDir, taskID, scopeStageRoot string) agent.SandboxRunInfo {
 	// A policy error clears the initial grants. Refreshes also return the
 	// error so callers can distinguish an unavailable policy from an empty one.
-	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID, scopeStageRoot)
 	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID, scopeStageRoot)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -124,7 +130,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID, scopeStageRoot)
 		if err != nil {
 			return nil, err
 		}
@@ -160,7 +166,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 // taskSandboxRunInfoChecked is taskSandboxRunInfo plus the read errors it met.
 // The returned scope is the same either way; a caller that persists the scope
 // (the egress-guard export) uses the error to refuse a partial result.
-func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID, scopeStageRoot string) (agent.SandboxRunInfo, error) {
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
@@ -309,6 +315,22 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
 	}
+	// PR9: a task bound to a compiled scope manifest carries the sealed
+	// manifest bytes next to its deny rules (the overlay). Fail closed: a
+	// bound task whose row/staged artifact cannot be re-verified against
+	// scope_manifests.manifest_sha256 NEVER runs — the error joins the
+	// scope read errors (and clears the grants), so every exec path
+	// refuses instead of falling back to an unverified manifest.
+	if scopeStageRoot != "" {
+		tid, tidErr := strconv.ParseInt(taskID, 10, 64)
+		if tidErr != nil || tid <= 0 {
+			errs = append(errs, fmt.Errorf("invalid task id %q", taskID))
+		} else if err := bindTaskScopeManifest(pg, scopeStageRoot, tid, &info); err != nil {
+			info.ScopeDomains = nil
+			info.ScopeCIDRs = nil
+			errs = append(errs, err)
+		}
+	}
 	if ignoredDenyKinds > 0 {
 		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)
 	}
@@ -335,4 +357,79 @@ func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) st
 		return ""
 	}
 	return fmt.Sprintf("sandbox egress empty: this task has %d scope row(s), but none currently grant egress, so every connection from the sandbox will be denied. Agent-added scope is coverage-only until an operator approves it; once the scope is approved, the egress proxy is recreated with the new allowlist without restarting the task.", n)
+}
+
+// bindTaskScopeManifest (PR9) loads the task's bound compiled scope manifest
+// into the sandbox run info. The staged artifact is resolved under os.Root
+// containment of the scope-compile staging root (the row's path is the
+// staging-relative safe ID recorded at compile time — an absolute or ".."
+// path in the row is tampering), read through the root handle, and its bytes
+// are re-verified with sandbox.VerifyManifestBytes against BOTH the embedded
+// manifest_sha256 and the scope_manifests row's manifest_sha256. Any missing
+// row/file, non-regular or oversized artifact, verifier failure or hash
+// disagreement is an error: the task never runs on a manifest the panel could
+// not re-verify (fail closed, zero fallback). A task with no binding returns
+// nil and leaves the run info untouched.
+func bindTaskScopeManifest(pg *db.DB, stageRoot string, tid int64, info *agent.SandboxRunInfo) error {
+	if pg == nil {
+		return errors.New("no database")
+	}
+	var manifestID string
+	if err := pg.QueryRow(`SELECT COALESCE(scope_manifest_id,'') FROM tasks WHERE id=$1 AND deleted_at IS NULL`, tid).Scan(&manifestID); err != nil {
+		return fmt.Errorf("task scope manifest binding: %w", err)
+	}
+	manifestID = strings.TrimSpace(manifestID)
+	if manifestID == "" {
+		return nil // not bound: legacy PR3 manifest compile stays in charge
+	}
+	row, err := pg.GetScopeManifest(manifestID)
+	if err != nil {
+		return fmt.Errorf("task scope manifest %s: %w", manifestID, err)
+	}
+	if row == nil {
+		return fmt.Errorf("task scope manifest %s: bound manifest row is missing", manifestID)
+	}
+	if strings.TrimSpace(row.ManifestSHA256) == "" {
+		return fmt.Errorf("task scope manifest %s: row has no manifest_sha256", manifestID)
+	}
+	rel := row.Path
+	if filepath.IsAbs(rel) || rel == "" || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) ||
+		filepath.Clean(rel) != rel {
+		return fmt.Errorf("task scope manifest %s: unsafe staged path", manifestID)
+	}
+	root, err := os.OpenRoot(stageRoot)
+	if err != nil {
+		return fmt.Errorf("task scope manifest staging: %w", err)
+	}
+	defer root.Close()
+	// Lstat does not follow the final component: a symlink planted in the
+	// staging tree is not a manifest (same discipline as the egress tail).
+	lfi, err := root.Lstat(rel)
+	if err != nil {
+		return fmt.Errorf("task scope manifest %s: staged file missing: %w", manifestID, err)
+	}
+	if !lfi.Mode().IsRegular() || lfi.Size() <= 0 || lfi.Size() > sandbox.MaxScopeManifestBytes {
+		return fmt.Errorf("task scope manifest %s: staged file is not a manifest-sized regular file", manifestID)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return fmt.Errorf("task scope manifest %s: staged file unreadable: %w", manifestID, err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return fmt.Errorf("task scope manifest %s: staged file read failed: %w", manifestID, err)
+	}
+	sha, err := sandbox.VerifyManifestBytes(raw)
+	if err != nil {
+		return fmt.Errorf("task scope manifest %s: %w", manifestID, err)
+	}
+	if !strings.EqualFold(sha, row.ManifestSHA256) {
+		return fmt.Errorf("task scope manifest %s: staged hash %s does not match the recorded hash %s (fail closed)",
+			manifestID, sha[:16], row.ManifestSHA256[:16])
+	}
+	info.ScopeManifestBytes = raw
+	info.ScopeManifestSHA256 = row.ManifestSHA256
+	return nil
 }

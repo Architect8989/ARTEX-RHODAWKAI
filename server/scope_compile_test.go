@@ -747,3 +747,74 @@ func TestScopeCompileRouteRegistered(t *testing.T) {
                 t.Fatalf("permission = %v, want perm.Authenticated", p)
         }
 }
+
+// ── PR8: PR7 polish ─────────────────────────────────────────────────────────
+
+// scopeSummaryHashRunner rewrites the compiler's stdout summary hash after a
+// successful real compile, simulating a summary whose manifest_sha256 is
+// short or non-hex. The FILE stays intact (the embedded digest verifies), so
+// only the new summary sanity check can catch it.
+type scopeSummaryHashRunner struct {
+        inner scopeCompilerRunner
+        hash  string
+}
+
+func (r scopeSummaryHashRunner) runCompile(ctx context.Context, dir string, env []string, argv []string) ([]byte, []byte, error) {
+        stdout, stderr, err := r.inner.runCompile(ctx, dir, env, argv)
+        if err != nil {
+                return stdout, stderr, err
+        }
+        var summary map[string]any
+        if err := json.Unmarshal(bytes.TrimSpace(stdout), &summary); err != nil {
+                return stdout, stderr, err
+        }
+        summary["manifest_sha256"] = r.hash
+        out, merr := json.Marshal(summary)
+        return out, nil, merr
+}
+
+// TestScopeCompileCreatesMissingStageRoot: a fresh deployment without a
+// pre-created data/scope-staging directory must not fail with 500 ENOENT —
+// the handler creates the staging root 0700 and the compile succeeds.
+func TestScopeCompileCreatesMissingStageRoot(t *testing.T) {
+        runnerScript := scopeFixtureScript(t, "hermetic_runner.py")
+        outer := t.TempDir()
+        missing := filepath.Join(outer, "data", "scope-staging") // does not exist
+        h, _ := newScopeCompileTestServer(t, func(c *ScopeCompilerConfig) {
+                c.PythonBin = runnerScript
+                c.StageRoot = missing
+        })
+        rec := scopeDo(t, h, map[string]any{"patterns": []string{"*.inscope.example"}})
+        if rec.Code != http.StatusOK {
+                t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+        }
+        st, err := os.Stat(missing)
+        if err != nil {
+                t.Fatalf("staging root was not created: %v", err)
+        }
+        if !st.IsDir() || st.Mode().Perm() != 0o700 {
+                t.Fatalf("created staging root mode = %v, want a 0700 directory", st.Mode().Perm())
+        }
+}
+
+// TestScopeCompileRejectsMalformedSummaryHashPrefix: a summary hash shorter
+// than 16 chars, or non-hex, must be rejected with 502
+// SCOPE_COMPILER_TAMPERED — it can never prefix-match a hash it was not
+// derived from (PR8 hardening of verifyStagedManifest).
+func TestScopeCompileRejectsMalformedSummaryHashPrefix(t *testing.T) {
+        runnerScript := scopeFixtureScript(t, "hermetic_runner.py")
+        for _, bad := range []string{"a", "zzzzzzzzzzzzzzzz", "1234567890abcde", ""} {
+                h, _ := newScopeCompileTestServer(t, func(c *ScopeCompilerConfig) {
+                        c.PythonBin = runnerScript
+                        c.Runner = scopeSummaryHashRunner{inner: execScopeRunner{}, hash: bad}
+                })
+                rec := scopeDo(t, h, map[string]any{"patterns": []string{"*.inscope.example"}})
+                if rec.Code != http.StatusBadGateway {
+                        t.Fatalf("summary hash %q: status = %d, want 502 (body: %s)", bad, rec.Code, rec.Body.String())
+                }
+                _, code := scopeDecodeErrBody(t, rec)
+                if code != "SCOPE_COMPILER_TAMPERED" {
+                        t.Fatalf("summary hash %q: code = %q, want SCOPE_COMPILER_TAMPERED", bad, code)
+                }
+        }
+}

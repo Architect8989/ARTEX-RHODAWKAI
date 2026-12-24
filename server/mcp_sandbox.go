@@ -136,6 +136,10 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules
+	// PR9: MCP state reconciliation must run against the task's BOUND
+	// compiled manifest, the same sealed bytes an exec carries — otherwise
+	// an MCP call would re-stage a legacy recompiled manifest over it.
+	req.ScopeManifestBytes, req.ScopeManifestSHA256 = info.ScopeManifestBytes, info.ScopeManifestSHA256
 	out, err := c.runner.MCP(ctx, c.taskID, req)
 	if ctx.Err() != nil {
 		return out, ctx.Err()

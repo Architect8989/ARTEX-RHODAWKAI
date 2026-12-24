@@ -16,7 +16,7 @@ import (
 )
 
 const MCPBridge = "/usr/local/bin/artex-mcp-bridge"
-const MCPMaxBytes = 900 << 10
+const MCPMaxBytes = (900 << 10) + MaxScopeManifestBytes
 const componentMCP = "mcp"
 const labelMCPName = "artex.mcp"
 const labelMCPConfig = "artex.mcp_config"
@@ -81,6 +81,12 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+	// ScopeManifestBytes/ScopeManifestSHA256 (PR9): the task's bound sealed
+	// compiled manifest, the same fields an ExecRequest carries — an MCP call
+	// must reconcile the task state against the SAME bound manifest, or it
+	// would silently re-stage a legacy recompiled one over it.
+	ScopeManifestBytes  []byte `json:"scope_manifest_bytes,omitempty"`
+	ScopeManifestSHA256 string `json:"scope_manifest_sha256,omitempty"`
 }
 
 type MCPTool struct {
@@ -119,7 +125,8 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules,
+		ScopeManifestBytes: req.ScopeManifestBytes, ScopeManifestSHA256: req.ScopeManifestSHA256}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return

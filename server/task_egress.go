@@ -62,7 +62,7 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		Entries:     []sandbox.EgressLogEntry{},
 	}
 	pg := s.m.PG()
-	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id)
+	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id, s.m.scopeStageRoot)
 	if scopeErr != nil {
 		// Raw error text stays server-side; the card gets the generic label.
 		log.Printf("[task %s] egress scope read failed: %v", id, scopeErr)

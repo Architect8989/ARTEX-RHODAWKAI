@@ -27,7 +27,7 @@ func TestNetworkAccessOperatorApprovalAndRevocation(t *testing.T) {
 	runner := &stubSandboxClient{}
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
-	ctx := agent.WithSandboxRunInfo(t.Context(), taskSandboxRunInfo(f.pg, t.TempDir(), task.ID))
+	ctx := agent.WithSandboxRunInfo(t.Context(), taskSandboxRunInfo(f.pg, t.TempDir(), task.ID, ""))
 	ts := agent.NewToolSet(nil, "worker")
 	ts.SetTaskID(tid)
 	ts.SetAssetStore(f.as, f.pg.Companies())

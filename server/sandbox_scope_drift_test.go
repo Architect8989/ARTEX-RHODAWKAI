@@ -63,7 +63,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		browserCheck func(rawURL string) (bool, string),
 	) {
 		t.Helper()
-		info = taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(taskID, 10))
+		info = taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(taskID, 10), "")
 		pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 		if err != nil {
 			t.Fatalf("NewEgressPolicy: %v", err)

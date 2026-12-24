@@ -100,7 +100,7 @@ func TestRuntimeScriptSkipStillRequiresApprovedProxyScope(t *testing.T) {
 	if _, err := f.as.AddOperatorScope(tid, "ip", "198.51.100.7", "fixture approval"); err != nil {
 		t.Fatal(err)
 	}
-	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID)
+	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func newRuntimeScriptFixture(t *testing.T) (*companyEgressFixture, context.Conte
 	t.Cleanup(func() { agent.SetSandboxExecutor(previous) })
 	gate := intercept.New(f.pg)
 	scope := intercept.TargetScope{TaskID: strconv.FormatInt(task.ID, 10), Enabled: func() bool { return true }, Interceptor: gate}
-	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID)
+	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestRuntimeScriptAllowRuleStillRequiresPin(t *testing.T) {
 	if _, err := f.as.CreateTaskInterceptRule(tid, "allow", "exact_ip", "198.51.100.7", "fixture", true); err != nil {
 		t.Fatal(err)
 	}
-	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID)
+	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID, "")
 	if err != nil || len(info.ScopeCIDRs) != 1 || info.ScopeCIDRs[0] != "198.51.100.7" {
 		t.Fatalf("proxy allowlist: %+v, %v", info, err)
 	}
@@ -214,7 +214,7 @@ func TestRuntimeScriptToolKindChangeKeepsHTTPGate(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = f.pg.DeleteCustomTool(tool.Key) })
 	// Construct the intent context while the catalog still says command.
-	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID)
+	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

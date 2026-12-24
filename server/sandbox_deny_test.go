@@ -73,7 +73,7 @@ func TestTaskSandboxRunInfoCarriesBlockRules(t *testing.T) {
 		t.Fatalf("create disabled block rule: %v", err)
 	}
 
-	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10))
+	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10), "")
 	for _, want := range []struct{ kind, pattern string }{
 		{"domain_suffix", blockDom},
 		{"exact_ip", blockIP},
@@ -126,7 +126,7 @@ func TestTaskSandboxRunInfoRejectsInvalidBlockRule(t *testing.T) {
 		}
 	}
 	dataDir, taskID := t.TempDir(), strconv.FormatInt(task.ID, 10)
-	initial := taskSandboxRunInfo(pg, dataDir, taskID)
+	initial := taskSandboxRunInfo(pg, dataDir, taskID, "")
 	if len(initial.ScopeDomains) == 0 || len(initial.ScopeCIDRs) == 0 {
 		t.Fatal("expected initial domain and IP grants")
 	}
@@ -147,7 +147,7 @@ func TestTaskSandboxRunInfoRejectsInvalidBlockRule(t *testing.T) {
 					t.Errorf("delete invalid block rule: ok=%v err=%v", ok, err)
 				}
 			})
-			info, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+			info, err := taskSandboxRunInfoChecked(pg, dataDir, taskID, "")
 			if err == nil || !strings.Contains(err.Error(), tc.kind) {
 				t.Fatalf("expected invalid %s error, got %v", tc.kind, err)
 			}

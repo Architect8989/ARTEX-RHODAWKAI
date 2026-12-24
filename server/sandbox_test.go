@@ -269,7 +269,7 @@ func TestTaskSandboxRunInfoIncludesCompanyScope(t *testing.T) {
 		t.Fatalf("CreateTaskWithOptions: %v", err)
 	}
 
-	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10))
+	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10), "")
 	domJoined := strings.Join(info.ScopeDomains, ",")
 	cidrJoined := strings.Join(info.ScopeCIDRs, ",")
 	if !strings.Contains(domJoined, scopeDom) {

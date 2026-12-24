@@ -133,7 +133,11 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req ExecRequest
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	// 1 MiB covered the pre-PR9 request (argv, scope lists, deny rules,
+	// env). PR9 adds the sealed compiled manifest a bound task carries
+	// (up to MaxScopeManifestBytes, base64-encoded by encoding/json), so
+	// the cap grows by that bound plus headroom — still a hard limit.
+	dec := json.NewDecoder(io.LimitReader(r.Body, (1<<20)+MaxScopeManifestBytes+(64<<10)))
 	if err := dec.Decode(&req); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return

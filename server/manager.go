@@ -69,20 +69,27 @@ type Task struct {
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
-	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	TaskMode             string                 `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
-	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
-	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
-	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
-	Store                *pgdb.ExplorationStore `json:"-"`
-	Guard                *guard.Guard           `json:"-"`
-	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
-	notify               chan struct{}
-	lifecycleMu          sync.RWMutex
+	TimeoutSeconds       int      `json:"timeout_seconds"`
+	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
+	PlanQuietMode        bool     `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
+	CoverageEnabled      bool     `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	TaskMode             string   `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
+	CoverageProfile      string   `json:"coverage_profile,omitempty"`
+	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	FirstRunAt           int64    `json:"first_run_at,omitempty"`
+	DeadlineAt           int64    `json:"deadline_at,omitempty"`
+	// Scope authority (PR8): the bound compiled manifest XOR the recorded
+	// opt-out, mirrored from the tasks row. ScopeOptOut is derived.
+	ScopeManifestID   string                 `json:"scope_manifest_id,omitempty"`
+	ScopeOptOut       bool                   `json:"scope_opt_out,omitempty"`
+	ScopeOptOutReason string                 `json:"scope_opt_out_reason,omitempty"`
+	ScopeOptOutBy     string                 `json:"scope_opt_out_by,omitempty"`
+	ScopeOptOutAt     int64                  `json:"scope_opt_out_at,omitempty"` // unix seconds, 0 = unset
+	Store             *pgdb.ExplorationStore `json:"-"`
+	Guard             *guard.Guard           `json:"-"`
+	TargetGuard       *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
+	notify            chan struct{}
+	lifecycleMu       sync.RWMutex
 	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
 	localPauseIncomplete bool
 	llmMu                sync.RWMutex
@@ -286,6 +293,11 @@ type Manager struct {
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
+
+	// scopeStageRoot is the scope-compile staging root (PR9): the root the
+	// bound-manifest loader (bindTaskScopeManifest) resolves a task's sealed
+	// compiled manifest under. Set by SetScopeStageRoot at startup.
+	scopeStageRoot string
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
 
@@ -1000,6 +1012,12 @@ func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
 func (m *Manager) PG() *pgdb.DB              { return m.pg }
 func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
 
+// SetScopeStageRoot records the scope-compile staging root (PR9). The engine
+// and the retest sandbox read it to load a bound task's sealed compiled
+// manifest (scope_manifests) into the sandbox run info. Empty = no scope
+// staging on this deployment (no manifest binding is ever loaded).
+func (m *Manager) SetScopeStageRoot(root string) { m.scopeStageRoot = root }
+
 // ProxyAddr returns the egress proxy address agents route target traffic through:
 //   - capture ON  → the recording MITM proxy (which itself exits via the global
 //     proxy when one is set); agents also get its CA (see ProxyCACert).
@@ -1254,7 +1272,10 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CoverageProfile:     pt.CoverageProfile,
 		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
 		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
-		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
+		ScopeManifestID: pt.ScopeManifestID, ScopeOptOut: pt.ScopeOptOut,
+		ScopeOptOutReason: pt.ScopeOptOutReason, ScopeOptOutBy: pt.ScopeOptOutBy,
+		ScopeOptOutAt: unixOrZero(pt.ScopeOptOutAt),
+		Store:         store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}
 	t.targetGate.Store(pt.TargetGate)
@@ -1339,6 +1360,12 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 		state.Name = updated.Name
 		state.PinnedAt = unixOrZero(updated.PinnedAt)
 	})
+	// PR8: mirror the scope authority into the live task (metadata-only).
+	task.ScopeManifestID = updated.ScopeManifestID
+	task.ScopeOptOut = updated.ScopeOptOut
+	task.ScopeOptOutReason = updated.ScopeOptOutReason
+	task.ScopeOptOutBy = updated.ScopeOptOutBy
+	task.ScopeOptOutAt = unixOrZero(updated.ScopeOptOutAt)
 	// Live switch (#86): runRound reads the flag per round, so the next
 	// planning round (edge or heartbeat) already respects the new value.
 	task.PlanQuietMode = updated.PlanQuietMode
@@ -1643,43 +1670,43 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
 	var committedMode string
 	err = m.pg.QueryRow(`UPDATE tasks
-	SET status=$2,
-	    completed_at=CASE
-	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
-	        ELSE NULL
-	    END,
-	    paused=false,
-	    queued=$3,
-	    queued_at=CASE
-	        WHEN NOT $3 THEN NULL
-	        WHEN $5 AND queued THEN COALESCE(queued_at, now())
-	        ELSE now()
-	    END,
-	    queue_mode=CASE
-	        WHEN NOT $3 THEN ''
-	        WHEN ($5 AND queued AND queue_mode='bootstrap') OR $4='bootstrap' THEN 'bootstrap'
-	        ELSE 'resume'
-	    END,
-	    first_run_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
-	        ELSE first_run_at
-	    END,
-	    deadline_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
-	        -- Leaving the paused state: credit the paused interval back onto the
-	        -- deadline so the timeout budget only counts running time (#1).
-	        WHEN paused_at IS NOT NULL AND deadline_at IS NOT NULL THEN deadline_at + (now() - paused_at)
-	        ELSE deadline_at
-	    END,
-	    paused_at=NULL,
-	    -- A revive (terminal -> non-terminal) starts a new run: drop the previous
-	    -- run's end reason (e.g. budget) so it never marks the new one.
-	    end_reason=CASE
-	        WHEN $2 NOT IN ('done','failed','timeout') THEN ''
-	        ELSE end_reason
-	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
+        SET status=$2,
+            completed_at=CASE
+                WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
+                ELSE NULL
+            END,
+            paused=false,
+            queued=$3,
+            queued_at=CASE
+                WHEN NOT $3 THEN NULL
+                WHEN $5 AND queued THEN COALESCE(queued_at, now())
+                ELSE now()
+            END,
+            queue_mode=CASE
+                WHEN NOT $3 THEN ''
+                WHEN ($5 AND queued AND queue_mode='bootstrap') OR $4='bootstrap' THEN 'bootstrap'
+                ELSE 'resume'
+            END,
+            first_run_at=CASE
+                WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+                ELSE first_run_at
+            END,
+            deadline_at=CASE
+                WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+                -- Leaving the paused state: credit the paused interval back onto the
+                -- deadline so the timeout budget only counts running time (#1).
+                WHEN paused_at IS NOT NULL AND deadline_at IS NOT NULL THEN deadline_at + (now() - paused_at)
+                ELSE deadline_at
+            END,
+            paused_at=NULL,
+            -- A revive (terminal -> non-terminal) starts a new run: drop the previous
+            -- run's end reason (e.g. budget) so it never marks the new one.
+            end_reason=CASE
+                WHEN $2 NOT IN ('done','failed','timeout') THEN ''
+                ELSE end_reason
+            END
+        WHERE id=$1 AND deleted_at IS NULL AND status=$6
+        RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
@@ -1732,10 +1759,10 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	}
 	var mode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
-		WHERE id=$1 AND deleted_at IS NULL AND paused=false
-		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
+                SET paused=true, queued=false, queued_at=NULL, paused_at=now()
+                WHERE id=$1 AND deleted_at IS NULL AND paused=false
+                  AND status NOT IN ('done','failed','timeout')
+                RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for pause", id)
 	}
@@ -1769,14 +1796,14 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 	var queuedAt time.Time
 	var committedMode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET queued=true,
-		    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
-		    queue_mode=CASE
-		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
-		        ELSE 'resume'
-		    END
-		WHERE id=$1 AND deleted_at IS NULL
-		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
+                SET queued=true,
+                    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
+                    queue_mode=CASE
+                        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
+                        ELSE 'resume'
+                    END
+                WHERE id=$1 AND deleted_at IS NULL
+                RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for enqueue", id)
 	}

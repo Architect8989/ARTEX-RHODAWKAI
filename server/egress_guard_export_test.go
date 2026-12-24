@@ -118,7 +118,7 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 	// of the tasks holds, and every IPv4 entry of those policies is exported.
 	inProxy := map[string]bool{}
 	for _, id := range []int64{a, b} {
-		info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(id, 10))
+		info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(id, 10), "")
 		pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 		if err != nil {
 			t.Fatalf("NewEgressPolicy: %v", err)
@@ -270,7 +270,7 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 		assertEmpty(t, got, err)
 		// The derivation itself reports the failed read (the proxy path ignores
 		// it and denies by default).
-		if _, err := taskSandboxRunInfoChecked(closed, "", strconv.FormatInt(good, 10)); err == nil {
+		if _, err := taskSandboxRunInfoChecked(closed, "", strconv.FormatInt(good, 10), ""); err == nil {
 			t.Fatal("taskSandboxRunInfoChecked on a closed database returned no error")
 		}
 	})
