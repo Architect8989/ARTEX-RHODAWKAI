@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rhodawk-validator"
+version = "2.3.4"
+description = "RhodawkAI 5-gate non-AI validation core (validate_core) vendored into ARTEX-RHODAWKAI"
+requires-python = ">=3.10"
+# Runtime dependencies of the vendored validator slice ONLY — none. The 5-gate
+# core is deliberately stdlib-only (json/ssl/urllib/subprocess/statistics/
+# fcntl/ipaddress/hashlib/secrets): no LLM client, no API keys, no telemetry —
+# the validator is AI-free by construction. The wider rhodawk-bounty-hunter
+# dependency set (agent/CLI/scanner stack) is deliberately NOT pulled in:
+# validation/ vendors the minimal validation surface, exactly like pep/ does
+# for the PEP proxy slice.
+dependencies = []
+license = { text = "AGPL-3.0" }
+# NOTE: only the five vendored subpackages are packaged (rhodawk itself plus
+# rhodawk.contracts, rhodawk.memory, rhodawk.tools, rhodawk.tools.verifiers).
+# The loose modules rhodawk.dom_xss_harness and rhodawk.oob_listener ship as
+# modules of the rhodawk package (setuptools build_py includes every *.py
+# inside a listed package directory). rhodawk._compat and
+# rhodawk.tools.credentials are intentionally absent — validator modules
+# carry guarded ImportError fallbacks for exactly this reduced layout (see
+# validation/rhodawk/tools/validate_core.py, validation/rhodawk/tools/safe_http.py).
+
+[tool.setuptools]
+packages = [
+    "rhodawk",
+    "rhodawk.contracts",
+    "rhodawk.memory",
+    "rhodawk.tools",
+    "rhodawk.tools.verifiers",
+]
