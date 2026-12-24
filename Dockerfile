@@ -330,6 +330,12 @@ COPY --from=build /out/artex /app/artex
 # python3 -m rhodawk.tools.validate_core with PYTHONPATH=/app/validation
 # (ARTEX_VALIDATOR_ROOT below) and a redacted environment.
 COPY validation/ /app/validation/
+# Stage 4 PR19: the vendored pep/ bundle ships in the panel image so the
+# /api/verify/* endpoints can run the hermetic containment harnesses
+# (rhodawk.proxy.chaos_egress_test / rhodawk.proxy.prompt_injection_lab)
+# with PYTHONPATH=/app/pep (ARTEX_PEP_ROOT below) — same redacted-env,
+# argv-list, process-group-kill discipline as the validator above.
+COPY pep/ /app/pep/
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
