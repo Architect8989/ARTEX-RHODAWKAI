@@ -375,6 +375,9 @@ jobs:
       - run: npm run test:scroll-to-bottom
       - run: npm run test:query
       - run: npm run test:budget-metadata
+      - run: npm run test:validation-view
+      - run: npm run test:receipts-view
+      - run: npm run test:mcp-policy-view
       - run: npm run build:static
 
   python:

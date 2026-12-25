@@ -128,6 +128,24 @@ export function VerificationBadge({ finding }: { finding: Pick<Finding, "verific
   );
 }
 
+// ReportReadyBadge shows the PR16 export-lock bit: a green pill only when the
+// finding passed the platform validation gates and may be exported/reported.
+// Rendered in the findings list so operators can see at a glance which rows the
+// REPORT_NOT_READY gate would block.
+export function ReportReadyBadge({ finding }: { finding: Pick<Finding, "report_ready"> }) {
+  if (finding.report_ready !== true) return null;
+  return (
+    <span
+      className={cn(
+        "inline-flex w-fit items-center whitespace-nowrap rounded-md border px-2 py-0.5 font-medium text-xs",
+        toneClasses.green,
+      )}
+    >
+      {t("Report ready")}
+    </span>
+  );
+}
+
 export const UNASSIGNED_TASK = "__unassigned__";
 
 // Inline edit buffer: the expanded row's name/category/severity.
@@ -295,6 +313,7 @@ export function FindingsTable({
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant="outline">{t("Traffic evidence: {count}", { count: f.traffic_count ?? 0 })}</Badge>
                       <VerificationBadge finding={f} />
+                      <ReportReadyBadge finding={f} />
                     </div>
                   </div>
                 </TableCell>

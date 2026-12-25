@@ -36,6 +36,7 @@ import {
   SEVERITIES,
   VerificationBadge,
 } from "../_components/findings-table";
+import { PlatformValidationCard } from "../_components/platform-validation-card";
 import { FindingLineageView } from "./lineage";
 
 function fmtTime(ts: string) {
@@ -459,6 +460,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
 
       <TabsContent value="overview" className="wrap-anywhere min-w-0 space-y-4">
         <FindingSummary finding={finding} />
+        <PlatformValidationCard finding={finding} onChanged={setFinding} />
         <FindingEvidence finding={finding} />
         <FindingTrafficPanel
           findingId={id}

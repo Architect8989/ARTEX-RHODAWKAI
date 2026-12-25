@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -42,7 +43,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
@@ -249,8 +250,16 @@ export default function FindingsPage() {
 
   // When opening the export dialog, default the scope to "Selected" if any rows are checked, else "Current filter".
 
+  // reportGateNotice holds the actionable REPORT_NOT_READY explanation: the
+  // export lock answers 422 with code REPORT_NOT_READY when the platform
+  // validation gates (validated_finding + scope_enforced + evidence_linked)
+  // have not all passed; the dialog stays open with the notice instead of
+  // failing with a generic toast.
+  const [reportGateNotice, setReportGateNotice] = React.useState<string | null>(null);
+
   async function doExport() {
     dispatch({ type: "request/started", key: "export" });
+    setReportGateNotice(null);
     try {
       await api.exportFindings({
         format: exportDialog.format,
@@ -272,6 +281,11 @@ export default function FindingsPage() {
       dispatch({ type: "exportDialogChanged", patch: { open: false } });
       toast.success(t("Export download started"));
     } catch (e) {
+      if (e instanceof ApiError && e.code === "REPORT_NOT_READY") {
+        setReportGateNotice(e.message);
+        toast.error(t("Export blocked — findings are not report-ready"));
+        return;
+      }
       toast.error(t("Export failed: {error}", { error: (e as Error).message }));
     } finally {
       dispatch({ type: "request/finished", key: "export" });
@@ -1373,7 +1387,10 @@ export default function FindingsPage() {
 
       <Dialog
         open={exportDialog.open}
-        onOpenChange={(open) => dispatch({ type: "exportDialogChanged", patch: { open } })}
+        onOpenChange={(open) => {
+          if (!open) setReportGateNotice(null);
+          dispatch({ type: "exportDialogChanged", patch: { open } });
+        }}
       >
         <DialogContent>
           <DialogHeader>
@@ -1382,6 +1399,21 @@ export default function FindingsPage() {
               {t("Choose the export scope and format; the browser downloads the file automatically once generated.")}
             </DialogDescription>
           </DialogHeader>
+
+          {reportGateNotice && (
+            <Alert className="border-amber-500/40 bg-amber-500/5">
+              <TriangleAlertIcon className="text-amber-700 dark:text-amber-400" />
+              <AlertDescription className="space-y-1 text-foreground">
+                <p className="font-medium">{t("Export blocked — findings are not report-ready")}</p>
+                <p className="text-xs leading-relaxed">{reportGateNotice}</p>
+                <p className="text-xs leading-relaxed">
+                  {t(
+                    'Platform validation is required before exporting: run the 5-Gate Validator on the affected findings until the verdict is "Validated finding" with the scope and evidence gates green, then retry.',
+                  )}
+                </p>
+              </AlertDescription>
+            </Alert>
+          )}
 
           <div className="flex flex-col gap-5 py-1">
             <div className="flex flex-col gap-2">

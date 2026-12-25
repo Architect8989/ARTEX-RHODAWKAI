@@ -48,6 +48,7 @@ import { cn } from "@/lib/utils";
 import { CachePolicyPreview } from "./_components/cache-policy-preview";
 import { ModelCatalog, ProfileWindowHint } from "./_components/model-catalog";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
+import { UsdSpendCard } from "./_components/usd-spend-card";
 import { initialLLMPageState, llmPageReducer } from "./_state/llm-page.reducer";
 import { catalogNeedsBaseUrl, profileWindow, suggestedBaseUrlFor } from "./_state/model-catalog";
 import {
@@ -1390,6 +1391,8 @@ export default function LLMPage() {
           </Button>
         </div>
       </div>
+
+      <UsdSpendCard />
 
       <Tabs value={tab} onValueChange={setTab} className="flex-1">
         <TabsList>
