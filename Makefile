@@ -15,7 +15,7 @@ PEP_IMAGE ?= rhodawk-pep:local
 SCOPE_COMPILER_IMAGE ?= rhodawk-scope-compiler:local
 VALIDATOR_IMAGE ?= rhodawk-validator:local
 
-.PHONY: help pep-build pep-verify stage1-verify scope-compiler-build validator-build docker-build build build-full test-unit test-docker
+.PHONY: help pep-build pep-verify stage1-verify release-verify scope-compiler-build validator-build docker-build build build-full test-unit test-docker
 
 help: ## show this help
 	@awk 'BEGIN { FS = ":.*?## " } /^[a-zA-Z0-9_-]+:.*?## / { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -47,6 +47,16 @@ pep-verify: ## standalone PEP verification: build + boot pep/docker-compose.yml,
 
 stage1-verify: ## Stage 1 live containment gate: build images, boot a sealed per-task PEP + egress proxy, prove zero-leak 3-plane containment and audit verification (zero .env needed)
 	bash scripts/verify_stage1_live.sh
+
+release-verify: ## v1.0.0 release gate (PR24): Go contract suites, web static checks + export, single-binary embedded-UI build, and the release-artifact presence check (docs/RELEASE_v1.0.0.md sec 3.8)
+	$(GO) test -race -count=1 ./cmd/rhodawk/... ./mcp/... ./cmd/artex-mcp-server/... ./verify/... ./governance/...
+	cd web && npm ci && npm run check && npm run test:i18n && npm run build:static
+	rm -rf server/webui/dist && mkdir -p server/webui/dist && cp -r web/out/. server/webui/dist/
+	$(GO) build -tags embedui ./...
+	@for f in LICENSE NOTICE commands/README.md docs/RELEASE_v1.0.0.md; do \
+		if [ ! -f "$$f" ]; then echo "release artifact missing: $$f"; exit 1; fi; \
+	done
+	@echo "release-verify: all gates green (contract suites, web export, embedded-UI build, artifacts present)"
 
 docker-build: ## build artex, artex-runner, artex-worker (profiled), artex-egress-proxy (profiled), pep, scope-compiler and validator images
 	docker build -t artex:local .
