@@ -1182,6 +1182,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/mcp/{id}", perm.Authenticated, s.pgDeleteMCP)
 	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Authenticated, s.pgMCPTools)
 	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Authenticated, s.pgRefreshMCP)
+	// Stage 4 PR20: the rhodawk-mcp policy facade contract (scope_required,
+	// approval_required, read_only_tools, gated_tools, version) for Screen 6
+	// (PR18) and external MCP clients. The exact policy the MCP server
+	// enforces in-process before dispatching any HTTP request.
+	s.handle(mux, "GET /api/mcp/policy", perm.Authenticated, s.mcpPolicy)
 	// asset sync — ScopeSentry data source
 	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Authenticated, s.syncSSStatus)
 	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Authenticated, s.syncSSDatasource)
