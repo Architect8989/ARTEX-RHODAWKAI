@@ -46,13 +46,62 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 - **PR4** — per-task Plane 2 scoped DNS (`:53`) and Plane 3 scoped SOCKS5 (`:1080`) wired into the
   worker, with the worker's `/etc/resolv.conf` pinned exclusively to its PEP.
 
-**Next (stacked branches, not merged yet):** **PR5** adds the native Go audit-chain verifier
-(`sandbox/pep_audit.go`, byte-for-byte parity with `pep/rhodawk/proxy/audit.py`) and
-`GET /api/audit/{task}/verify`; **PR6** (this change) closes Stage 1 with the
-`egress-guard/pep_posture.sh` 3-plane posture check, compose PEP wiring
-(`ARTEX_PEP_IMAGE` on by default, the shared `egress-audit` volume mounted read-only into
-`artex`), and the automated live containment gate below. Once merged, Stage 1 (PR1–PR6) is
-complete: every task's egress runs through its own PEP and every plane is verifiable live.
+Merged since the list above: **PR5** (native Go audit-chain verifier, `sandbox/pep_audit.go`,
+byte-for-byte parity with `pep/rhodawk/proxy/audit.py`, `GET /api/audit/{task}/verify`) and
+**PR6** (Stage 1 close: `egress-guard/pep_posture.sh` 3-plane posture check, compose PEP
+wiring with `ARTEX_PEP_IMAGE` on by default, the shared `egress-audit` volume mounted
+read-only into `artex`, and the automated live containment gate below). Every task's egress
+runs through its own PEP and every plane is verifiable live. The remaining blueprint stages
+(scope authority, budget breaker, 5-gate validator, verification receipts, MCP policy
+facade, governance screens) are merged through **PR23/PR24** — see the v1.0.0 overview next.
+
+### v1.0.0 — governance & architecture at a glance
+
+All blueprint stages are merged: sealed scope authority (`POST /api/scope/compile` with
+Go-side SHA-256 re-verification, `422 SCOPE_REQUIRED` task gate), the per-task 3-plane PEP
+with one SHA-256 hash-chained audit ledger (`GET /api/audit/{task}/verify`, fail-closed), the
+USD hard breaker (`GET /api/tasks/{id}/budget`, `GET /api/usd/summary`), the 5-gate
+non-AI finding validator (`report_ready` gates the report export), the hermetic chaos/PI
+verification-receipt runner (`POST /api/verify/run`), the Go secret-redaction port, the MCP
+governance-policy facade (`GET /api/mcp/policy`), and the six governance screens
+(`/function/tasks`, `/function/tasks/detail`, `/function/findings`, `/function/findings/detail`,
+`/system/containment`, `/system/llm`, `/system/mcp`, `/system/settings`).
+[docs/RELEASE_v1.0.0.md](docs/RELEASE_v1.0.0.md) is the release record: the full
+architecture overview, the AGPL §13 compliance posture (LICENSE, NOTICE,
+`GET /api/version/source`, the Source card on the settings screen), and the reproducible
+verification checklist (`make release-verify`, `make stage1-verify`, `go test
+./verify/benchmark/...`, `make build-full`).
+
+### The `rhodawk` API shim (scripting & CI)
+
+`cmd/rhodawk/` builds a thin, dependency-free CLI over the live `/api/*` surface — the
+scripting and CI parity layer for the Web UI (the full legacy-CLI → screen → API → shim
+capability map is [commands/README.md](commands/README.md), enforced zero-404 by
+`cmd/rhodawk/routes_parity_test.go`):
+
+```bash
+go build -o rhodawk ./cmd/rhodawk
+export RHODAWK_API_URL=http://127.0.0.1:8080   # or --url
+export RHODAWK_API_TOKEN=<session token>       # or --token (sent as Bearer when non-empty)
+
+rhodawk health
+rhodawk scope-compile --handle acme --platform hackerone   # sealed manifest
+rhodawk task-create --goal "recon example.com" --scope-manifest <id> --max-cost-usd 5
+rhodawk task-egress <task-id>                  # PEP allowlist + decisions
+rhodawk audit-verify <task-id>                 # exit 3 when the audit chain is tampered
+rhodawk verify-run --kind chaos [--count 120]  # exit 3 when the containment run failed
+rhodawk verify-run --kind pi
+rhodawk verify-receipts [<receipt-id>]
+rhodawk validate <finding-id>                  # exit 3 until all five gates pass
+rhodawk usd-summary --days 30
+rhodawk mcp-policy
+rhodawk version                                # AGPL §13: repo, license, commit
+```
+
+Exit codes are strict: `0` ok, `1` HTTP ≥ 400 or transport failure (structured
+`{"error","code"}` messages surface verbatim — `SCOPE_REQUIRED`, `REPORT_NOT_READY`,
+`SCOPE_COMPILER_TAMPERED` are greppable), `2` usage, `3` fail-closed verdict.
+`--json` prints the raw payload for `jq`.
 
 ### Quickstart A — 60-second standalone PEP verification (zero `.env` needed)
 
