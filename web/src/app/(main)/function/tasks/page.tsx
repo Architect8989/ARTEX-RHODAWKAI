@@ -35,6 +35,7 @@ import {
   PlusIcon,
   SaveIcon,
   SearchIcon,
+  ShieldCheckIcon,
   SlidersHorizontalIcon,
   StarIcon,
   TagsIcon,
@@ -50,6 +51,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskTemplateControls, type TaskTemplateDrafts } from "@/components/task-template-controls";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -122,7 +124,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -143,6 +145,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { ScopeCompilerSheet } from "./_components/scope-compiler-sheet";
 import {
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
@@ -152,6 +155,7 @@ import {
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
 import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
+import { shortSha } from "./_state/scope-compiler.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 
@@ -312,6 +316,15 @@ export default function TasksPage() {
     "desc",
   );
   const { field: sortField, direction: sortDirection } = sortPreference;
+
+  // Scope Compiler drawer (PR13): opened from the toolbar or from the Create Task
+  // sheet ("compile new manifest"). "Start Task with Manifest" prefills the create
+  // sheet with the chosen manifest id (token bump re-triggers even for the same id)
+  // and opens it; manifestsVersion makes the create sheet reload its manifest list
+  // after a fresh compile.
+  const [scopeCompilerOpen, setScopeCompilerOpen] = React.useState(false);
+  const [manifestPrefill, setManifestPrefill] = React.useState({ token: 0, manifestId: "" });
+  const [manifestsVersion, setManifestsVersion] = React.useState(0);
 
   React.useEffect(() => {
     const raw = getLocalStorageValue(TASK_FILTER_PREFERENCE_KEY);
@@ -917,11 +930,27 @@ export default function TasksPage() {
                 onChanged={refreshCategoriesAndTasks}
                 onTaskMoved={applyTaskCategoryMove}
               />
+              <Button size="sm" variant="outline" onClick={() => setScopeCompilerOpen(true)}>
+                <ShieldCheckIcon data-icon="inline-start" />
+                {t("Scope Compiler")}
+              </Button>
               <CreateTaskSheet
                 tasks={tasks}
                 categories={categories}
                 onCreated={refreshCategoriesAndTasks}
                 onCategoriesChanged={refreshCategoriesAndTasks}
+                manifestsVersion={manifestsVersion}
+                compileRequest={manifestPrefill}
+                onCompileNew={() => setScopeCompilerOpen(true)}
+              />
+              <ScopeCompilerSheet
+                open={scopeCompilerOpen}
+                onOpenChange={setScopeCompilerOpen}
+                onCompiled={() => setManifestsVersion((v) => v + 1)}
+                onStartTaskWithManifest={(manifestId) => {
+                  setScopeCompilerOpen(false);
+                  setManifestPrefill((prev) => ({ token: prev.token + 1, manifestId }));
+                }}
               />
             </div>
 
@@ -3174,11 +3203,20 @@ function CreateTaskSheet({
   categories,
   onCreated,
   onCategoriesChanged,
+  manifestsVersion = 0,
+  compileRequest,
+  onCompileNew,
 }: {
   tasks: Task[];
   categories: TaskCategory[];
   onCreated: () => void;
   onCategoriesChanged: () => void;
+  /** Bumped by the parent after the Scope Compiler compiled a manifest, so the selector reloads. */
+  manifestsVersion?: number;
+  /** A non-zero token opens the sheet and preselects the given scope manifest ("Start Task with Manifest"). */
+  compileRequest?: { token: number; manifestId: string };
+  /** Opens the parent's Scope Compiler drawer. */
+  onCompileNew?: () => void;
 }) {
   const [state, dispatch] = React.useReducer(createTaskSheetReducer, initialCreateTaskSheetState);
   const { open, form } = state;
@@ -3202,8 +3240,13 @@ function CreateTaskSheet({
     targetGateMode,
     turbo,
     credentials,
+    scopeManifestId,
+    scopeOptOut,
+    scopeOptOutReason,
+    maxCostUsd,
   } = form;
-  const { profiles, companies } = state.options;
+  const { profiles, companies, scopeManifests } = state.options;
+  const scopeError = state.scopeError;
   const { pending: creating } = state.requests.create;
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
@@ -3225,6 +3268,26 @@ function CreateTaskSheet({
       .then((next) => dispatch({ type: "companiesLoaded", companies: next }))
       .catch(() => dispatch({ type: "companiesLoaded", companies: [] }));
   }, []);
+
+  // Scope authority (PR13): load the compiled manifests for the selector, and reload
+  // when the parent bumps manifestsVersion after a fresh compile.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the version bump itself is the reload trigger; the counter is never read
+  React.useEffect(() => {
+    api
+      .scopeManifests()
+      .then((r) => dispatch({ type: "scopeManifestsLoaded", manifests: r.manifests }))
+      .catch(() => dispatch({ type: "scopeManifestsLoaded", manifests: [] }));
+  }, [manifestsVersion]);
+
+  // "Start Task with Manifest" handoff: a token bump opens the sheet and preselects
+  // the manifest compiled in the Scope Compiler drawer.
+  React.useEffect(() => {
+    if (!compileRequest || compileRequest.token === 0) return;
+    dispatch({ type: "openChanged", open: true });
+    if (compileRequest.manifestId) {
+      dispatch({ type: "formFieldChanged", patch: { scopeManifestId: compileRequest.manifestId } });
+    }
+  }, [compileRequest]);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
   // absolute paths to the description; the task's agents open them by path via Read/Bash.
@@ -3259,6 +3322,22 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
+    // Scope authority pre-checks (PR13): keep the operator at the field instead of
+    // waiting for the backend's 422/400 — the backend stays the enforcer (ARTEX_REQUIRE_SCOPE_MANIFEST
+    // deployments answer 422 SCOPE_REQUIRED, which surfaces the inline callout below).
+    if (scopeOptOut && !scopeOptOutReason.trim()) {
+      toast.error(t("An opt-out reason is required when opting out of a sealed scope manifest"));
+      return;
+    }
+    let maxCostValue: number | undefined;
+    if (maxCostUsd.trim() !== "") {
+      const parsed = Number(maxCostUsd);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        toast.error(t("Max Cost Breaker must be a positive number of USD"));
+        return;
+      }
+      maxCostValue = parsed;
+    }
     dispatch({ type: "request/started", key: "create" });
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
@@ -3280,6 +3359,10 @@ function CreateTaskSheet({
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         turbo, // always sent explicitly because the server defaults omitted turbo to true
+        scopeManifestId: scopeManifestId || undefined,
+        scopeOptOut: scopeOptOut || undefined,
+        scopeOptOutReason: scopeOptOut ? scopeOptOutReason.trim() || undefined : undefined,
+        maxCostUsd: maxCostValue,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3297,7 +3380,15 @@ function CreateTaskSheet({
       draftIdRef.current = "";
       onCreated();
     } catch (e) {
-      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
+      // HTTP 422 code=SCOPE_REQUIRED (PR8 scope authority) gets the inline, actionable
+      // callout instead of a generic toast; 502 SCOPE_COMPILER_TAMPERED keeps its
+      // fail-closed server message in a toast (it cannot be fixed from this form).
+      if (e instanceof ApiError && e.code === "SCOPE_REQUIRED") {
+        dispatch({ type: "scopeErrorChanged", error: "SCOPE_REQUIRED" });
+        toast.error(t("Task rejected: this deployment requires a sealed scope manifest for new tasks"));
+      } else {
+        toast.error(t("Create failed: {error}", { error: (e as Error).message }));
+      }
     } finally {
       dispatch({ type: "request/finished", key: "create" });
     }
@@ -3326,6 +3417,20 @@ function CreateTaskSheet({
 
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
+            {scopeError === "SCOPE_REQUIRED" && (
+              <Alert
+                variant="destructive"
+                id="scope-required-callout"
+                className="border-amber-500/50 text-amber-700 dark:text-amber-300 [&>svg]:text-amber-500"
+              >
+                <AlertTitle>{t("Sealed scope manifest required")}</AlertTitle>
+                <AlertDescription>
+                  {t(
+                    "This deployment requires new tasks to run against a sealed scope manifest. Pick one below (or compile a new manifest), or enable the explicit opt-out and record a reason.",
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
             <TaskTemplateControls
               drafts={templateDrafts}
               description={description}
@@ -3453,6 +3558,70 @@ function CreateTaskSheet({
               <FieldDescription>
                 {t(
                   'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
+                )}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="task-scope-manifest">{t("Scope manifest")}</FieldLabel>
+              <div className="grid gap-2">
+                <NativeSelect
+                  id="task-scope-manifest"
+                  value={scopeManifestId}
+                  onChange={(e) => dispatch({ type: "formFieldChanged", patch: { scopeManifestId: e.target.value } })}
+                >
+                  <NativeSelectOption value="">{t("None (the backend scope policy applies)")}</NativeSelectOption>
+                  {scopeManifests.map((m) => (
+                    <NativeSelectOption key={m.id} value={m.id}>
+                      {m.program_handle} · {shortSha(m.manifest_sha256)} · {m.allow_count}/{m.exclude_count}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                {onCompileNew && (
+                  <Button type="button" size="sm" variant="outline" className="w-fit" onClick={onCompileNew}>
+                    <ShieldCheckIcon className="size-4" /> {t("Compile new manifest")}
+                  </Button>
+                )}
+                <label htmlFor="scope-opt-out" className="flex items-center gap-2 text-sm">
+                  <Switch
+                    id="scope-opt-out"
+                    checked={scopeOptOut}
+                    onCheckedChange={(checked) =>
+                      dispatch({ type: "formFieldChanged", patch: { scopeOptOut: !!checked } })
+                    }
+                  />
+                  {t("Opt out of sealed scope manifest")}
+                </label>
+                {scopeOptOut && (
+                  <div className="grid gap-2">
+                    <Label htmlFor="scope-opt-out-reason">{t("Opt-out reason (required)")}</Label>
+                    <Textarea
+                      id="scope-opt-out-reason"
+                      className="min-h-16"
+                      placeholder={t("Why this engagement cannot run against a sealed manifest")}
+                      value={scopeOptOutReason}
+                      onChange={(e) =>
+                        dispatch({ type: "formFieldChanged", patch: { scopeOptOutReason: e.target.value } })
+                      }
+                    />
+                  </div>
+                )}
+                <div className="grid gap-2">
+                  <Label htmlFor="max-cost-usd">{t("Max Cost Breaker (USD)")}</Label>
+                  <Input
+                    id="max-cost-usd"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    className="w-40"
+                    placeholder={t("Empty = platform default")}
+                    value={maxCostUsd}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { maxCostUsd: e.target.value } })}
+                  />
+                </div>
+              </div>
+              <FieldDescription>
+                {t(
+                  "A sealed manifest pins the exact allow/exclude scope compiled for the program (fail closed on drift). The opt-out is mutually exclusive with a manifest and is recorded with your reason. The USD cap is this task's hard breaker: the run stops when cumulative spend reaches it (editable later from the task overview).",
                 )}
               </FieldDescription>
             </Field>

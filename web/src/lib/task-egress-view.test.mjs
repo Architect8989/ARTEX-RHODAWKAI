@@ -1,6 +1,7 @@
 import {
   egressEntryKey,
   egressRecentLimit,
+  isEgressDenial,
   newestFirstEgressEntries,
   olderEgressEntriesHidden,
 } from "@/lib/task-egress-view";
@@ -74,4 +75,13 @@ test("two identical hits in the same timestamp get distinct row keys (#1066)", (
   assert.notEqual(keyA, keyB);
   // Distinct entries keep distinct keys too.
   assert.notEqual(egressEntryKey(0, a), egressEntryKey(0, entry({ host: "other.example" })));
+});
+
+test("isEgressDenial classifies refused PEP decisions only (PR14)", () => {
+  assert.equal(isEgressDenial("deny"), true);
+  assert.equal(isEgressDenial("block"), true);
+  assert.equal(isEgressDenial("blocked"), true);
+  assert.equal(isEgressDenial("allow"), false);
+  assert.equal(isEgressDenial("error"), false);
+  assert.equal(isEgressDenial(""), false);
 });

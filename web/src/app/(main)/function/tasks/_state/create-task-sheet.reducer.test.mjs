@@ -48,3 +48,68 @@ test("android_apk coverage profile can be selected and resets on taskCreated", (
   const reset = reduce([{ type: "taskCreated" }], selected);
   assert.equal(reset.form.coverageProfile, "web_api");
 });
+
+test("scope fields default to unbound: no manifest, no opt-out, no USD cap", () => {
+  assert.equal(initialCreateTaskSheetState.form.scopeManifestId, "");
+  assert.equal(initialCreateTaskSheetState.form.scopeOptOut, false);
+  assert.equal(initialCreateTaskSheetState.form.scopeOptOutReason, "");
+  assert.equal(initialCreateTaskSheetState.form.maxCostUsd, "");
+  assert.equal(initialCreateTaskSheetState.options.scopeManifests.length, 0);
+  assert.equal(initialCreateTaskSheetState.scopeError, "");
+});
+
+test("binding a manifest clears the opt-out and vice versa (mutual exclusion)", () => {
+  const bound = reduce([{ type: "formFieldChanged", patch: { scopeManifestId: "abc123" } }]);
+  assert.equal(bound.form.scopeManifestId, "abc123");
+  assert.equal(bound.form.scopeOptOut, false);
+
+  const optedOut = reduce([{ type: "formFieldChanged", patch: { scopeOptOut: true } }], bound);
+  assert.equal(optedOut.form.scopeOptOut, true);
+  assert.equal(optedOut.form.scopeManifestId, "", "opting out clears the manifest binding");
+
+  const rebound = reduce([{ type: "formFieldChanged", patch: { scopeManifestId: "def456" } }], optedOut);
+  assert.equal(rebound.form.scopeManifestId, "def456");
+  assert.equal(rebound.form.scopeOptOut, false, "picking a manifest clears the opt-out");
+});
+
+test("clearing the manifest selection does not silently enable the opt-out", () => {
+  const s = reduce([{ type: "formFieldChanged", patch: { scopeManifestId: "" } }]);
+  assert.equal(s.form.scopeManifestId, "");
+  assert.equal(s.form.scopeOptOut, false);
+});
+
+test("scopeErrorChanged renders the 422 callout and scope edits retract it", () => {
+  const flagged = reduce([
+    { type: "formFieldChanged", patch: { name: "t1", description: "d", goal: "g" } },
+    { type: "scopeErrorChanged", error: "SCOPE_REQUIRED" },
+  ]);
+  assert.equal(flagged.scopeError, "SCOPE_REQUIRED");
+
+  const edited = reduce([{ type: "formFieldChanged", patch: { scopeOptOutReason: "ad-hoc scan" } }], flagged);
+  assert.equal(edited.scopeError, "", "touching a scope field retracts the callout");
+
+  const unrelated = reduce([{ type: "formFieldChanged", patch: { name: "t2" } }], flagged);
+  assert.equal(unrelated.scopeError, "SCOPE_REQUIRED", "unrelated edits keep the callout");
+});
+
+test("taskCreated resets scope fields and the scope error", () => {
+  const s = reduce([
+    { type: "openChanged", open: true },
+    { type: "scopeManifestsLoaded", manifests: [{ id: "m1", program_handle: "acme" }] },
+    { type: "formFieldChanged", patch: { scopeManifestId: "m1", maxCostUsd: "25" } },
+    { type: "scopeErrorChanged", error: "SCOPE_REQUIRED" },
+    { type: "taskCreated" },
+  ]);
+  assert.equal(s.open, false);
+  assert.equal(s.form.scopeManifestId, "");
+  assert.equal(s.form.maxCostUsd, "");
+  assert.equal(s.scopeError, "");
+});
+
+test("scopeManifestsLoaded fills the selector options", () => {
+  const s = reduce([{ type: "scopeManifestsLoaded", manifests: [{ id: "m1" }, { id: "m2" }] }]);
+  assert.deepEqual(
+    s.options.scopeManifests.map((m) => m.id),
+    ["m1", "m2"],
+  );
+});
