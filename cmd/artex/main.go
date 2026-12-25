@@ -358,7 +358,22 @@ func run() int {
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithAuditRoot(envOr("ARTEX_AUDIT_ROOT", sandbox.DefaultAuditRoot)), server.WithScopeCompiler(scopeCfg), server.WithRequireScopeManifest(requireScope), server.WithFindingValidator(validatorCfg), server.WithRequirePlatformValidation(requirePlatformValidation))
+	// Stage 4 PR19: verification receipt jobs. ARTEX_PEP_ROOT (shared
+	// with the scope compiler) points at the vendored rhodawk/ python
+	// package the harnesses run from; ARTEX_VERIFY_RECEIPTS_ROOT is the
+	// receipts storage root (<data>/receipts default, 0700); and
+	// ARTEX_VERIFY_INTERVAL schedules the background weekly sweep
+	// (empty/zero disables it — bare runs and tests never spawn
+	// unexpected background jobs). Chaos enclave mode is opt-in via
+	// ARTEX_VERIFY_CHAOS_MODE=enclave and gated on the Docker socket.
+	verifyCfg := server.VerifyRunnerConfig{
+		PepRoot:      envOr("ARTEX_PEP_ROOT", "pep"),
+		ReceiptsRoot: envOr("ARTEX_VERIFY_RECEIPTS_ROOT", filepath.Join(*dataDir, "receipts")),
+		Timeout:      scopeCompilerTimeoutFromEnv("ARTEX_VERIFY_TIMEOUT", 300*time.Second),
+		ChaosMode:    envOr("ARTEX_VERIFY_CHAOS_MODE", "hermetic"),
+		Interval:     verifyIntervalFromEnv("ARTEX_VERIFY_INTERVAL"),
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithAuditRoot(envOr("ARTEX_AUDIT_ROOT", sandbox.DefaultAuditRoot)), server.WithScopeCompiler(scopeCfg), server.WithRequireScopeManifest(requireScope), server.WithFindingValidator(validatorCfg), server.WithRequirePlatformValidation(requirePlatformValidation), server.WithVerifyRunner(verifyCfg))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -451,6 +466,29 @@ func scopeCompilerTimeoutFromEnv(name string, def time.Duration) time.Duration {
 	if err != nil || d <= 0 {
 		slog.Warn("[scope-compile] invalid duration, using default", "env", name, "value", raw, "default", def)
 		return def
+	}
+	return d
+}
+
+// verifyIntervalFromEnv reads ARTEX_VERIFY_INTERVAL (PR19): empty, "0" or an
+// invalid duration DISABLES the background verification scheduler — tests
+// and bare runs never spawn unexpected background jobs, and an operator
+// opts in explicitly (compose sets 168h for the weekly sweep). A recognized
+// duration smaller than one minute is clamped to one minute so a typo like
+// "168h" vs "168s" cannot turn the scheduler into a hot loop.
+func verifyIntervalFromEnv(name string) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" || raw == "0" || raw == "0s" {
+		return 0
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		slog.Warn("[verify] invalid interval, scheduler disabled", "env", name, "value", raw)
+		return 0
+	}
+	if d < time.Minute {
+		slog.Warn("[verify] interval below 1m clamped to 1m", "env", name, "value", raw)
+		d = time.Minute
 	}
 	return d
 }

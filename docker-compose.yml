@@ -144,6 +144,18 @@ services:
       # REPORT_NOT_READY. Set ARTEX_REQUIRE_PLATFORM_VALIDATION=false in .env
       # to restore the verification-only gate.
       ARTEX_REQUIRE_PLATFORM_VALIDATION: ${ARTEX_REQUIRE_PLATFORM_VALIDATION:-true}
+      # PR19: scheduled verification receipts. The /api/verify/* endpoints
+      # run the vendored hermetic containment harnesses from the pep/ bundle
+      # (rhodawk.proxy.chaos_egress_test / rhodawk.proxy.prompt_injection_lab)
+      # with the PR7/PR16 subprocess discipline and persist structured
+      # receipts under /app/data/receipts (host ./data/receipts). The weekly
+      # sweep runs once per ARTEX_VERIFY_INTERVAL (168h = weekly; empty
+      # disables it).
+      ARTEX_PEP_ROOT: /app/pep
+      ARTEX_VERIFY_RECEIPTS_ROOT: /app/data/receipts
+      ARTEX_VERIFY_INTERVAL: ${ARTEX_VERIFY_INTERVAL:-168h}
+      ARTEX_VERIFY_TIMEOUT: ${ARTEX_VERIFY_TIMEOUT:-300s}
+      ARTEX_VERIFY_CHAOS_MODE: ${ARTEX_VERIFY_CHAOS_MODE:-hermetic}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"

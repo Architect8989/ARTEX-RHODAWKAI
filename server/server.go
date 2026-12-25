@@ -32,6 +32,7 @@ import (
 	"github.com/Rhodawk-AI/platform/archivestore"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Rhodawk-AI/platform/governance/redaction"
 	"github.com/Rhodawk-AI/platform/intercept"
 	"github.com/Rhodawk-AI/platform/llmpolicy"
 	"github.com/Rhodawk-AI/platform/llmpool"
@@ -39,6 +40,7 @@ import (
 	"github.com/Rhodawk-AI/platform/report"
 	"github.com/Rhodawk-AI/platform/server/perm"
 	"github.com/Rhodawk-AI/platform/traffic"
+	"github.com/Rhodawk-AI/platform/verify"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -86,7 +88,11 @@ type Server struct {
 	// REPORT_NOT_READY otherwise. Default off so bare &Server{} deployments
 	// and every upstream export flow stay unchanged.
 	requirePlatformValidation bool
-	jwtKey                    []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	// verifyRunner runs the PR19 containment harnesses (chaos / PI) and
+	// persists their receipts (Stage 4). Zero value = not wired up: the
+	// /api/verify/* endpoints answer 503 and spawn nothing.
+	verifyRunner *verify.Runner
+	jwtKey       []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -941,6 +947,13 @@ func (s *Server) apiRoutes() *apiMux {
 	// Stage 2 PR11: per-task budget snapshot + platform USD summary (Screen 6).
 	s.handle(mux, "GET /api/tasks/{id}/budget", perm.Authenticated, s.taskBudget)
 	s.handle(mux, "GET /api/usd/summary", perm.Authenticated, s.usdSummary)
+
+	// Stage 4 PR19: verification receipt jobs (vendored hermetic chaos
+	// egress + prompt-injection containment harnesses). All three are
+	// perm.Authenticated; an unwired deployment answers 503 everywhere.
+	s.handle(mux, "POST /api/verify/run", perm.Authenticated, s.verifyRun)
+	s.handle(mux, "GET /api/verify/receipts", perm.Authenticated, s.verifyReceiptsList)
+	s.handle(mux, "GET /api/verify/receipts/{id}", perm.Authenticated, s.verifyReceiptGet)
 	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
 	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
@@ -2993,6 +3006,11 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	if !okExport {
 		return
 	}
+	// PR21 secret redaction: reporter-authored finding text is scrubbed
+	// through the governance/redaction port before any format renders
+	// (markdown/zip/csv/json all inherit the scrub; raw .http evidence
+	// bodies stay byte-exact — they are hash-chained provenance).
+	fs = redactFindingsForExport(fs)
 
 	stage, err := os.MkdirTemp("", "artex-finding-export-")
 	if err != nil {
@@ -5189,7 +5207,9 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			s.engine.BeginLLMCall(t.ID)
 			out, err := ma.Chat(gctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, t.TargetGuard.Hooks(), emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
 			s.engine.EndLLMCall(t.ID)
-			answer = out
+			// PR21 secret redaction: scrub the final answer before it lands
+			// in the transcript / turn.Done payload.
+			answer = redaction.RedactString(out)
 			if err != nil {
 				turnErr = err
 				if ctx.Err() == nil {
@@ -5204,6 +5224,9 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 		return "llm", "", nil
 	}
 	reply = s.fallbackChat(t, turn.Message)
+	// PR21 secret redaction: a secret pasted into the conversation must
+	// never reach the transcript or the API response.
+	reply = redaction.RedactString(reply)
 	s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: reply, MainSeg: segPtr})
 	s.finishTaskChat(t.ID, cancel)
 	return "rule", reply, nil
@@ -5356,6 +5379,10 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
 		Quality: quality,
 	})
+	// PR21 secret redaction: the rendered report is scrubbed before it
+	// leaves the server, so a leaked JWT/AWS key/GitHub token in any
+	// finding body never survives GET /api/report.
+	md = redaction.RedactString(md)
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))
