@@ -818,12 +818,23 @@ export interface BudgetEventMetadata {
   end_reason?: string;
 }
 
-// budgetEventMetadata narrows the raw metadata of a budget activity; anything
+// budgetEventMetadata narrows the raw metadata of a budget activity into its
+// event fields. The Go emitter (server/budget_gate.go emitBudgetEvent)
+// serializes the payload flat at the top level of the metadata JSON —
+// {"event":"budget_warning","spent_usd":…,"limit_usd":…,"percent":…} on
+// warnings, plus "end_reason":"budget" on breaches — so the flat shape is
+// parsed first; a nested metadata.budget object is kept as a fallback. Anything
 // else (older backends, other kinds) returns null.
 export function budgetEventMetadata(metadata: Activity["metadata"] | undefined): BudgetEventMetadata | null {
+  if (metadata && typeof metadata === "object") {
+    const { event, spent_usd, limit_usd, percent, end_reason } = metadata;
+    if (typeof event === "string" && typeof spent_usd === "number" && typeof limit_usd === "number") {
+      return { event, spent_usd, limit_usd, percent, end_reason };
+    }
+  }
   const m = metadata?.budget;
-  if (!m || typeof m !== "object" || typeof (m as BudgetEventMetadata).event !== "string") return null;
-  return m as BudgetEventMetadata;
+  if (m && typeof m === "object" && typeof m.event === "string") return m;
+  return null;
 }
 
 // ChatAttachment is an uploaded file: path is relative to the session/task working directory (the agent's CWD).
@@ -848,6 +859,14 @@ export interface Activity {
   metadata?: {
     llm_transition?: LLMTransition;
     budget?: BudgetEventMetadata;
+    // emitBudgetEvent (server/budget_gate.go) serializes the budget event flat
+    // at the top level; budgetEventMetadata parses these fields first and keeps
+    // the nested `budget` shape only as a fallback.
+    event?: string;
+    spent_usd?: number;
+    limit_usd?: number;
+    percent?: number;
+    end_reason?: string;
   };
   source_task_id?: string;
   inherited?: boolean;

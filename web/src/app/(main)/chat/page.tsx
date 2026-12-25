@@ -220,6 +220,9 @@ function Composer({
         return;
       }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        // Empty filtered list (e.g. forced palette with no matches): let the
+        // textarea keep its caret — `% 0` would turn slashIndex into NaN.
+        if (slashItems.length === 0) return;
         e.preventDefault();
         setSlashIndex((index) => (index + (e.key === "ArrowDown" ? 1 : -1) + slashItems.length) % slashItems.length);
         return;

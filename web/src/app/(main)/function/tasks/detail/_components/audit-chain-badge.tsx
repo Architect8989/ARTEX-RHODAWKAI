@@ -40,65 +40,67 @@ export function AuditChainBadge({ taskId, live = false }: { taskId: string; live
     .join(" · ");
 
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <button type="button" className="inline-flex items-center gap-1.5" aria-label={t("Audit chain integrity")}>
-          <StatusBadge domain="auditChain" value={state} dot />
-          {data && (
-            <span className="text-muted-foreground text-[11px] tabular-nums">
-              {data.entries} · {shortHash(data.tip_hash)}
-            </span>
+    <div className="inline-flex items-center gap-1">
+      <Popover>
+        <PopoverTrigger asChild>
+          <button type="button" className="inline-flex items-center gap-1.5" aria-label={t("Audit chain integrity")}>
+            <StatusBadge domain="auditChain" value={state} dot />
+            {data && (
+              <span className="text-muted-foreground text-[11px] tabular-nums">
+                {data.entries} · {shortHash(data.tip_hash)}
+              </span>
+            )}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-80 gap-1.5 text-xs">
+          <p className="font-medium">{t("PEP audit chain verification")}</p>
+          {data ? (
+            <>
+              <p className="text-muted-foreground">
+                {t("Entries: {count}", { count: data.entries })}
+                {countsLabel ? ` · ${countsLabel}` : ""}
+              </p>
+              {data.tip_hash && (
+                <p className="text-muted-foreground break-all font-mono">
+                  {t("Head hash: {hash}", { hash: data.tip_hash })}
+                </p>
+              )}
+              {data.failed_line != null && (
+                <p className="text-destructive">{t("First bad line: {line}", { line: data.failed_line })}</p>
+              )}
+              {data.error && <p className="text-destructive">{data.error}</p>}
+              <p className="text-muted-foreground">
+                {t("Verified at {time}", { time: formatShortDateTime(data.verified_at) })}
+              </p>
+              {state === "tampered" && (
+                <p className="text-destructive">
+                  {t(
+                    "The hash chain is broken: the recorded egress history can no longer be trusted. Investigate before using this task's audit trail as evidence.",
+                  )}
+                </p>
+              )}
+            </>
+          ) : notFound ? (
+            <p className="text-muted-foreground">
+              {t("No audit ledger yet: the PEP writes it once the task's egress proxy records its first decision.")}
+            </p>
+          ) : (
+            <p className="text-destructive">{(verify.error as Error | null)?.message ?? t("Audit unavailable")}</p>
           )}
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={t("Verify audit chain now")}
-            onClick={(event) => {
-              event.stopPropagation();
-              void queryClient.invalidateQueries({ queryKey: queryKeys.taskAuditVerify(taskId) });
-            }}
-          >
-            <RefreshCwIcon className={verify.isFetching ? "animate-spin" : undefined} />
-          </Button>
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 gap-1.5 text-xs">
-        <p className="font-medium">{t("PEP audit chain verification")}</p>
-        {data ? (
-          <>
-            <p className="text-muted-foreground">
-              {t("Entries: {count}", { count: data.entries })}
-              {countsLabel ? ` · ${countsLabel}` : ""}
-            </p>
-            {data.tip_hash && (
-              <p className="text-muted-foreground break-all font-mono">
-                {t("Head hash: {hash}", { hash: data.tip_hash })}
-              </p>
-            )}
-            {data.failed_line != null && (
-              <p className="text-destructive">{t("First bad line: {line}", { line: data.failed_line })}</p>
-            )}
-            {data.error && <p className="text-destructive">{data.error}</p>}
-            <p className="text-muted-foreground">
-              {t("Verified at {time}", { time: formatShortDateTime(data.verified_at) })}
-            </p>
-            {state === "tampered" && (
-              <p className="text-destructive">
-                {t(
-                  "The hash chain is broken: the recorded egress history can no longer be trusted. Investigate before using this task's audit trail as evidence.",
-                )}
-              </p>
-            )}
-          </>
-        ) : notFound ? (
-          <p className="text-muted-foreground">
-            {t("No audit ledger yet: the PEP writes it once the task's egress proxy records its first decision.")}
-          </p>
-        ) : (
-          <p className="text-destructive">{(verify.error as Error | null)?.message ?? t("Audit unavailable")}</p>
-        )}
-      </PopoverContent>
-    </Popover>
+        </PopoverContent>
+      </Popover>
+      {/* Sibling of the trigger, never nested inside it: <button> inside <button> is invalid HTML. */}
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={t("Verify audit chain now")}
+        onClick={() => {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.taskAuditVerify(taskId) });
+        }}
+      >
+        <RefreshCwIcon className={verify.isFetching ? "animate-spin" : undefined} />
+      </Button>
+    </div>
   );
 }
 
