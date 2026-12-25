@@ -11,6 +11,7 @@ import type {
   Company,
   CoverageProfile,
   LLMProfile,
+  ScopeManifest,
   TaskCredentialInput,
   TaskMode,
 } from "@/lib/types";
@@ -65,11 +66,21 @@ export type CreateTaskForm = {
   turbo: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
+  /** Sealed scope manifest bound to this task (PR8 authority); "" = none selected. Mutually exclusive with scopeOptOut. */
+  scopeManifestId: string;
+  /** Explicit operator opt-out from the sealed-scope requirement; requires a non-empty scopeOptOutReason. */
+  scopeOptOut: boolean;
+  /** Required justification recorded with the opt-out. */
+  scopeOptOutReason: string;
+  /** Task-level USD hard breaker cap (PR11); "" = platform default limit. */
+  maxCostUsd: string;
 };
 
 export type CreateTaskOptions = {
   profiles: LLMProfile[];
   companies: Company[];
+  /** Compiled sealed manifests (GET /api/scope/manifests), newest first, for the manifest selector. */
+  scopeManifests: ScopeManifest[];
 };
 
 /** File upload (method 1): files are staged under drafts/<draftId>/uploads/ before the task is created. */
@@ -85,6 +96,8 @@ export type CreateTaskSheetState = {
   options: CreateTaskOptions;
   upload: CreateTaskUpload;
   requests: Requests<CreateTaskRequest>;
+  /** Machine-readable failure of the last create attempt. "SCOPE_REQUIRED" renders the inline scope callout; "" = none. */
+  scopeError: string;
 };
 
 export type CreateTaskTemplate = Pick<CreateTaskForm, "description" | "goal" | "categoryID" | "interceptRules">;
@@ -99,6 +112,8 @@ export type CreateTaskSheetAction =
   | { type: "credentialRemoved"; index: number }
   | { type: "profilesLoaded"; profiles: LLMProfile[] }
   | { type: "companiesLoaded"; companies: Company[] }
+  | { type: "scopeManifestsLoaded"; manifests: ScopeManifest[] }
+  | { type: "scopeErrorChanged"; error: string }
   | { type: "filesUploaded"; manifestLines: string[] }
   | { type: "taskCreated" };
 
@@ -122,14 +137,19 @@ export const initialCreateTaskForm: CreateTaskForm = {
   targetGateMode: "auto",
   turbo: true,
   credentials: [],
+  scopeManifestId: "",
+  scopeOptOut: false,
+  scopeOptOutReason: "",
+  maxCostUsd: "",
 };
 
 export const initialCreateTaskSheetState: CreateTaskSheetState = {
   open: false,
   form: initialCreateTaskForm,
-  options: { profiles: [], companies: [] },
+  options: { profiles: [], companies: [], scopeManifests: [] },
   upload: { count: 0 },
   requests: createRequests(["upload", "create"]),
+  scopeError: "",
 };
 
 function withForm(state: CreateTaskSheetState, patch: Partial<CreateTaskForm>): CreateTaskSheetState {
@@ -153,7 +173,22 @@ export function createTaskSheetReducer(
       } else if (action.patch.coverageEnabled === false) {
         next.taskMode = "goal";
       }
-      return { ...state, form: next };
+      // Scope authority (PR8): a manifest binding and an explicit opt-out are
+      // mutually exclusive — picking one clears the other, so the form can never
+      // submit both and the backend never has to arbitrate.
+      if (action.patch.scopeManifestId !== undefined && action.patch.scopeManifestId !== "") {
+        next.scopeOptOut = false;
+      }
+      if (action.patch.scopeOptOut === true) {
+        next.scopeManifestId = "";
+      }
+      // Editing any scope field retracts a previous SCOPE_REQUIRED callout: the
+      // operator is already acting on it.
+      const touchesScope =
+        action.patch.scopeManifestId !== undefined ||
+        action.patch.scopeOptOut !== undefined ||
+        action.patch.scopeOptOutReason !== undefined;
+      return { ...state, form: next, scopeError: touchesScope ? "" : state.scopeError };
     }
     case "templateApplied":
       // A template replaces the description, so the uploaded-files note no longer applies.
@@ -174,12 +209,24 @@ export function createTaskSheetReducer(
       return { ...state, options: { ...state.options, profiles: action.profiles } };
     case "companiesLoaded":
       return { ...state, options: { ...state.options, companies: action.companies } };
+    case "scopeManifestsLoaded":
+      return { ...state, options: { ...state.options, scopeManifests: action.manifests } };
+    case "scopeErrorChanged":
+      // Clearing happens implicitly on any scope field edit and on create success;
+      // an explicit error value renders the inline callout.
+      return { ...state, scopeError: action.error };
     case "filesUploaded":
       return {
         ...withForm(state, { description: appendUploads(state.form.description, action.manifestLines) }),
         upload: { ...state.upload, count: state.upload.count + action.manifestLines.length },
       };
     case "taskCreated":
-      return { ...state, open: false, form: initialCreateTaskForm, upload: { ...state.upload, count: 0 } };
+      return {
+        ...state,
+        open: false,
+        form: initialCreateTaskForm,
+        upload: { ...state.upload, count: 0 },
+        scopeError: "",
+      };
   }
 }

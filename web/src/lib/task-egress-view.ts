@@ -40,3 +40,11 @@ export function olderEgressEntriesHidden(entryCount: number, shownCount: number,
 export function egressEntryKey(index: number, entry: TaskEgressEntryLike): string {
   return `${index}-${entry.ts}-${entry.host}-${entry.port}-${entry.protocol}-${entry.bytes}`;
 }
+
+// isEgressDenial classifies a PEP decision as a blocked probe (PR14): the audit
+// tail spells the refusal "deny" (and historically "block"/"blocked"); anything
+// else ("allow", "error", …) is not a denial and must not inflate the count
+// badges or the "Denials only" filter.
+export function isEgressDenial(decision: string): boolean {
+  return decision === "deny" || decision === "block" || decision === "blocked";
+}

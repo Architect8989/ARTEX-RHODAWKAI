@@ -5,7 +5,7 @@ import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
 // are passed through and formatted at the call site.
 
 import { t } from "@/i18n";
-import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
+import { ApiError, apiFetch, errorInfo, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
@@ -22,6 +22,7 @@ import type {
   AssetInterceptRule,
   AssetInterceptRuleInput,
   Audit,
+  AuditChainVerify,
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
@@ -83,6 +84,8 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  ScopeCompileResult,
+  ScopeManifest,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -105,6 +108,7 @@ import type {
   TaskArchivePage,
   TaskAssetMutation,
   TaskAssetScopeMutation,
+  TaskBudgetSnapshot,
   TaskCategory,
   TaskConstraint,
   TaskCredential,
@@ -173,7 +177,11 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!r.ok) {
-    throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
+    // errorInfo keeps the server's {error} text and, when present, its
+    // machine-readable {code} (scope authority 422/502 bodies), so callers can
+    // branch on e.code instead of matching message strings.
+    const { message, code } = await errorInfo(r, `${init?.method ?? "GET"} ${path}: ${r.status}`);
+    throw new ApiError(message, r.status, code);
   }
   // The global posture banner reads the committed state immediately after task
   // changes, including the target-gate switch supplied by the task UI.
@@ -446,6 +454,10 @@ export const api = {
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
+    scopeManifestId?: string; // sealed scope manifest to bind (PR8 authority; mutually exclusive with the opt-out)
+    scopeOptOut?: boolean; // explicit operator opt-out from the sealed-scope requirement
+    scopeOptOutReason?: string; // required, non-empty when scopeOptOut is true
+    maxCostUsd?: number; // task-level USD hard breaker cap; omitted = platform default
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -466,9 +478,14 @@ export const api = {
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
+      scope_manifest_id: input.scopeManifestId === "" ? undefined : input.scopeManifestId, // "" = not selected: dropped so untouched forms stay byte-identical
+      scope_opt_out: input.scopeOptOut ? true : undefined,
+      scope_opt_out_reason: input.scopeOptOut ? input.scopeOptOutReason?.trim() || undefined : undefined,
+      max_cost_usd: input.maxCostUsd, // undefined is dropped: the backend then applies its default limit
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
+  setTaskMaxCostUsd: (id: string, maxCostUsd: number) => patch<Task>(`/tasks/${id}`, { max_cost_usd: maxCostUsd }),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
   setTaskTurbo: (id: string, turbo: boolean) => patch<Task>(`/tasks/${id}`, { turbo }),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
@@ -655,6 +672,26 @@ export const api = {
   taskScope: (id: string) => get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[] }>(`/tasks/${id}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  // Live USD budget breaker view of this task (PR11): spent/limit/remaining and the breach state.
+  taskBudget: (id: string) => get<TaskBudgetSnapshot>(`/tasks/${id}/budget`),
+
+  // ---- Scope authority (PR7 compiler / PR8 manifests) ----
+  // Compile a sealed scope manifest: Program Handle mode (handle [+ platform]) or Manual
+  // Pattern mode (patterns/excludes, platform "manual"). The backend stages the artifact,
+  // verifies its hash and records the authority row before answering.
+  scopeCompile: (input: { handle?: string; patterns?: string[]; excludes?: string[]; platform?: string }) =>
+    post<ScopeCompileResult>("/scope/compile", {
+      handle: input.handle?.trim() || undefined,
+      patterns: input.patterns?.length ? input.patterns : undefined,
+      excludes: input.excludes?.length ? input.excludes : undefined,
+      platform: input.platform === "" ? undefined : input.platform,
+    }),
+  // Compiled scope manifests, newest first. limit 1..500, backend default 100.
+  scopeManifests: (limit = 100) =>
+    get<{ manifests: ScopeManifest[]; count: number }>(`/scope/manifests?limit=${limit}`).then((r) => ({
+      manifests: arr(r.manifests),
+      count: r.count ?? arr(r.manifests).length,
+    })),
   // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
   taskJepa: (id: string) => get<TaskJepaView>(`/tasks/${id}/jepa`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
@@ -1054,6 +1091,9 @@ export const api = {
 
   // ---- traffic / audit / report / chat ----
   audit: (task?: string) => get<Audit>(`/audit${tq(task)}`),
+  // PEP hash-chain verification of one task's audit ledger (PR5). A missing ledger is a
+  // 404 — callers surface that as the "No audit ledger yet" state, not an error toast.
+  auditVerify: (task: string) => get<AuditChainVerify>(`/audit/${encodeURIComponent(task)}/verify`),
   traffic: (
     page = 0,
     size = 100,

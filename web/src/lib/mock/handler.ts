@@ -1402,6 +1402,24 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (!task) throw new Error("task not found");
     return publicMockTask(task);
   }
+  // Live USD budget breaker snapshot (PR14): a stable demo state under the 80% warning line.
+  if (seg[0] === "tasks" && seg[2] === "budget" && seg.length === 3 && m === "GET") {
+    const task = mockTasks.find((item) => item.id === seg[1]);
+    if (!task) throw new Error("task not found");
+    const limit = typeof task.max_cost_usd === "number" && task.max_cost_usd > 0 ? task.max_cost_usd : 5;
+    const total = Math.min(limit * 0.42, 2.1);
+    return {
+      task_id: seg[1],
+      spent_24h_usd: total,
+      run_spend_usd: total,
+      total_usd: total,
+      limit_usd: limit,
+      remaining_usd: Math.max(0, limit - total),
+      within_budget: true,
+      breached: false,
+      limit_source: typeof task.max_cost_usd === "number" && task.max_cost_usd > 0 ? "task" : "default",
+    };
+  }
   if (seg[0] === "tasks" && seg.length === 2 && m === "PATCH") {
     const task = mockTasks.find((item) => item.id === seg[1]);
     if (!task) throw new Error("task not found");
@@ -1411,6 +1429,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       task.target_gate_opt_out = !b.target_gate;
     }
     if (typeof b.turbo === "boolean") task.turbo = b.turbo;
+    if (typeof b.max_cost_usd === "number" && Number.isFinite(b.max_cost_usd) && b.max_cost_usd > 0) {
+      task.max_cost_usd = b.max_cost_usd;
+    }
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
@@ -2353,6 +2374,55 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── traffic / audit / settings ──
   if (path === "/audit") return D.audit;
+  // ── scope authority / budget breaker / audit chain (PR12-14 backend parity) ──
+  if (path === "/scope/compile" && m === "POST") {
+    const handle = String(b.handle ?? "mock-program");
+    return {
+      id: `mock${Date.now().toString(16)}`,
+      program_handle: handle,
+      platform: String(b.platform ?? "manual"),
+      auth_mode: "authenticated",
+      manifest_sha256: "3f79bb7b435b05321651daefd374cdc681dc06fa00a93e4b8f4f1e2c0d5b9a7e",
+      allow_count: Array.isArray(b.patterns) ? b.patterns.length : 4,
+      exclude_count: Array.isArray(b.excludes) ? b.excludes.length : 1,
+      drift_count: 0,
+      compiled_at: new Date().toISOString(),
+    };
+  }
+  if (path === "/scope/manifests" && m === "GET")
+    return {
+      manifests: [
+        {
+          id: "mockmanifest001",
+          program_handle: "mock-program",
+          platform: "hackerone",
+          auth_mode: "authenticated",
+          manifest_sha256: "3f79bb7b435b05321651daefd374cdc681dc06fa00a93e4b8f4f1e2c0d5b9a7e",
+          path: "staging/mockmanifest001",
+          allow_count: 4,
+          exclude_count: 1,
+          drift_count: 0,
+          compiled_at: new Date().toISOString(),
+          compiled_by: "admin",
+        },
+      ],
+      count: 1,
+    };
+  if (path === "/audit/verify" && seg.length === 3 && seg[2] === "verify" && m === "GET")
+    return {
+      task_id: seg[1],
+      valid: true,
+      tampered: false,
+      status: "valid",
+      entries: 42,
+      counts: { allow: 38, deny: 4 },
+      manifest_sha256s: [],
+      tip_hash: "9e1a2b3c4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70",
+      failed_line: null,
+      error: "",
+      verified_at: new Date().toISOString(),
+    };
+  if (path === "/usd/summary" && m === "GET") return { days: Number(q.get("days") ?? 7), daily: [] };
   if (path === "/traffic" && m === "DELETE") return { deleted: 0 };
   if (path === "/traffic/hosts" && m === "DELETE") return { deleted: (b.hosts as unknown[])?.length ?? 0 };
   if (path === "/traffic/hosts") return { hosts: D.trafficHosts };

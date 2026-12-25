@@ -15,6 +15,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  SlashIcon,
   Square,
   Trash2Icon,
   XIcon,
@@ -26,6 +27,7 @@ import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/
 import { MentionTextarea } from "@/components/mention-textarea";
 import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
+import { SlashCommandPalette } from "@/components/slash-command-palette";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
 import {
@@ -64,6 +66,13 @@ import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
 import { isBtwCommand } from "@/lib/side-questions";
+import {
+  buildSlashInsert,
+  type SlashCommand,
+  slashCommandArgs,
+  slashCommandSearch,
+  slashCommandTrigger,
+} from "@/lib/slash-commands";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -165,7 +174,70 @@ function Composer({
   const atts = attachments ?? [];
   // The send key binding comes from system settings (localStorage); Enter sends by default.
   const sendMode = useChatSendMode();
+
+  // Slash-command palette (PR12): typing "/" as the first composer character opens
+  // the filterable Rhodawk operator command list; the quick-action button opens it
+  // on demand with the typed prose as the argument payload. dismissed mirrors the
+  // mention popover: Escape (or a pick) suppresses the palette until the next edit
+  // changes the value. The MentionTextarea stays the single key owner — the palette
+  // keys are consumed in the wrapped onKeyDown below before send handling.
+  const [slashDismissed, setSlashDismissed] = React.useState(false);
+  const [slashForced, setSlashForced] = React.useState(false);
+  const [slashIndex, setSlashIndex] = React.useState(0);
+  const textareaDisabled = disabled && !(running && allowBtw);
+  const slashTrigger = slashCommandTrigger(value);
+  const slashOpen = (slashTrigger !== null && !slashDismissed && !textareaDisabled) || slashForced;
+  const slashQuery = slashTrigger ?? "";
+  const slashItems = React.useMemo(() => slashCommandSearch(slashQuery), [slashQuery]);
+  React.useEffect(() => {
+    // Once the operator types a real "/" command, the quick-action open state is
+    // superseded by the typed-trigger state; the trigger (and with it the filtered
+    // list) changes with every keystroke of the command word, so this also keeps
+    // the highlighted row at the top.
+    if (slashTrigger !== null) setSlashForced(false);
+    setSlashIndex(0);
+  }, [slashTrigger]);
+
+  function pickSlash(command: SlashCommand) {
+    onChange(buildSlashInsert(command, slashCommandArgs(value)));
+    setSlashDismissed(true);
+    setSlashForced(false);
+  }
+
+  function handleSlashValueChange(next: string) {
+    // Any edit re-arms the palette — the same behavior MentionTextarea uses for
+    // its own dismissed state — so Escape only suppresses until the next change.
+    setSlashDismissed(false);
+    onChange(next);
+  }
+
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (slashOpen) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSlashDismissed(true);
+        setSlashForced(false);
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        // Empty filtered list (e.g. forced palette with no matches): let the
+        // textarea keep its caret — `% 0` would turn slashIndex into NaN.
+        if (slashItems.length === 0) return;
+        e.preventDefault();
+        setSlashIndex((index) => (index + (e.key === "ArrowDown" ? 1 : -1) + slashItems.length) % slashItems.length);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === "Tab" && slashItems.length === 0) {
+          e.preventDefault();
+          setSlashDismissed(true);
+          return;
+        }
+        e.preventDefault();
+        if (slashItems.length > 0) pickSlash(slashItems[Math.min(slashIndex, slashItems.length - 1)]);
+        return;
+      }
+    }
     if (!shouldSubmitOnKey(e, sendMode)) return;
     e.preventDefault();
     onSend();
@@ -225,14 +297,43 @@ function Composer({
             </Button>
           </>
         )}
-        <MentionTextarea
-          className="max-h-40 min-h-10 min-w-0 flex-1 resize-none"
-          rows={1}
-          placeholder={placeholder}
-          value={value}
-          disabled={disabled && !(running && allowBtw)}
-          onValueChange={onChange}
-          onKeyDown={onKeyDown}
+        <Button
+          size="icon"
+          variant="ghost"
+          disabled={textareaDisabled}
+          data-slash-toggle
+          onClick={() => {
+            setSlashDismissed(false);
+            setSlashForced((forced) => !forced);
+          }}
+          title={t("Rhodawk operator commands")}
+          aria-label={t("Rhodawk operator commands")}
+        >
+          <SlashIcon className="size-4" />
+        </Button>
+        <SlashCommandPalette
+          open={slashOpen}
+          onOpenChange={(open) => {
+            if (!open) {
+              setSlashDismissed(true);
+              setSlashForced(false);
+            }
+          }}
+          query={slashQuery}
+          selectedIndex={slashIndex}
+          onSelect={pickSlash}
+          onSelectedIndexChange={setSlashIndex}
+          anchor={
+            <MentionTextarea
+              className="max-h-40 min-h-10 min-w-0 flex-1 resize-none"
+              rows={1}
+              placeholder={placeholder}
+              value={value}
+              disabled={textareaDisabled}
+              onValueChange={handleSlashValueChange}
+              onKeyDown={onKeyDown}
+            />
+          }
         />
         {running && allowBtw && isBtwCommand(value) && (
           <Button size="icon" onClick={onSend} aria-label={t("Send side question")} title={t("Send side question")}>

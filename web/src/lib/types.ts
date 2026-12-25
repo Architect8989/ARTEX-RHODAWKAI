@@ -48,6 +48,12 @@ export interface Task {
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
+  scope_manifest_id?: string; // sealed scope manifest this task is bound to (PR8 scope authority; mutually exclusive with scope_opt_out)
+  scope_opt_out?: boolean; // explicit operator opt-out from the sealed-scope requirement (requires scope_opt_out_reason)
+  scope_opt_out_reason?: string; // justification recorded when scope_opt_out is true
+  scope_opt_out_by?: string; // operator who recorded the opt-out
+  scope_opt_out_at?: string; // RFC3339 timestamp of the recorded opt-out
+  max_cost_usd?: number | null; // task-level USD hard breaker cap (PR11); null/absent = platform default limit
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -435,6 +441,81 @@ export interface TaskEgressGrant {
   value: string;
 }
 
+// ---- Scope authority (PR7 compiler / PR8 manifests) ----
+
+// ScopeManifest is one row of scope_manifests (GET /api/scope/manifests): the
+// authoritative record of one compiled scope artifact. path is the staging-relative
+// safe id (host filesystem paths never leave the backend).
+export interface ScopeManifest {
+  id: string;
+  program_handle: string;
+  platform: string;
+  auth_mode: string;
+  manifest_sha256: string;
+  path: string;
+  allow_count: number;
+  exclude_count: number;
+  drift_count: number;
+  compiled_at: string;
+  compiled_by: string;
+}
+
+// ScopeCompileResult is the POST /api/scope/compile response: the verified compiler
+// summary plus the authority row id when the manifest was persisted (id is absent on
+// the rare "compiled but not recorded" failure, which errors instead).
+export interface ScopeCompileResult {
+  id?: string;
+  program_handle: string;
+  program_name?: string;
+  platform: string;
+  auth_mode: string;
+  manifest_sha256: string;
+  allow_count: number;
+  exclude_count: number;
+  drift_count: number;
+  auth_fallback_reason?: string;
+  manifest_path?: string;
+  compiled_at: string;
+}
+
+// ---- USD budget breaker (PR11) ----
+
+// TaskBudgetSnapshot is the GET /api/tasks/{id}/budget response: the live USD
+// breaker view of one task. spent_24h_usd and run_spend_usd are single-counted
+// (run spend is booked inside the 24h window and subtracted back out); limit_source
+// says which layer supplied the cap ("task" | "env" | "default").
+export interface TaskBudgetSnapshot {
+  task_id: string;
+  spent_24h_usd: number;
+  run_spend_usd: number;
+  total_usd: number;
+  limit_usd: number;
+  remaining_usd: number;
+  within_budget: boolean;
+  breached: boolean;
+  limit_source: "task" | "env" | "default" | string;
+}
+
+// ---- PEP audit chain (PR5) ----
+
+// AuditChainVerify is the GET /api/audit/{task}/verify response: the hash-chain
+// verification of the task's PEP audit ledger. A missing ledger is a 404 (surface
+// as "No audit ledger yet"); tampered is true whenever valid is false — a
+// zero-entry ledger fails closed. counts buckets the verified entries by decision.
+export interface AuditChainVerify {
+  task_id: string;
+  valid: boolean;
+  tampered: boolean;
+  status: string;
+  entries: number;
+  counts?: Record<string, number>;
+  manifest_sha256s?: string[];
+  tip_hash?: string;
+  failed_line?: number | null;
+  error?: string;
+  verified_at: string;
+}
+
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
 
 // Structured asset scope rules submitted when creating a company.
@@ -723,7 +804,38 @@ export type ActivityKind =
   | "native_http_response_id" // archived native HTTP observation
   | "llm_switch" // automatic/manual task-level LLM switch
   | "llm_failover" // task-level provider switch / chain exhaustion audit event
-  | "intercept_request"; // user-approval request from the intercept layer
+  | "intercept_request" // user-approval request from the intercept layer
+  | "budget"; // USD hard breaker event (budget_warning at the 80% crossing, budget_breach at the cap)
+
+// BudgetEventMetadata is the metadata JSON of kind="budget" activities emitted by the USD hard
+// breaker (server/budget_gate.go emitBudgetEvent): the event name, the spend snapshot at the
+// crossing and, for warnings, the spent fraction; breaches add the end_reason.
+export interface BudgetEventMetadata {
+  event: "budget_warning" | "budget_breach" | string;
+  spent_usd: number;
+  limit_usd: number;
+  percent?: number;
+  end_reason?: string;
+}
+
+// budgetEventMetadata narrows the raw metadata of a budget activity into its
+// event fields. The Go emitter (server/budget_gate.go emitBudgetEvent)
+// serializes the payload flat at the top level of the metadata JSON —
+// {"event":"budget_warning","spent_usd":…,"limit_usd":…,"percent":…} on
+// warnings, plus "end_reason":"budget" on breaches — so the flat shape is
+// parsed first; a nested metadata.budget object is kept as a fallback. Anything
+// else (older backends, other kinds) returns null.
+export function budgetEventMetadata(metadata: Activity["metadata"] | undefined): BudgetEventMetadata | null {
+  if (metadata && typeof metadata === "object") {
+    const { event, spent_usd, limit_usd, percent, end_reason } = metadata;
+    if (typeof event === "string" && typeof spent_usd === "number" && typeof limit_usd === "number") {
+      return { event, spent_usd, limit_usd, percent, end_reason };
+    }
+  }
+  const m = metadata?.budget;
+  if (m && typeof m === "object" && typeof m.event === "string") return m;
+  return null;
+}
 
 // ChatAttachment is an uploaded file: path is relative to the session/task working directory (the agent's CWD).
 export interface ChatAttachment {
@@ -746,6 +858,15 @@ export interface Activity {
   detail?: string;
   metadata?: {
     llm_transition?: LLMTransition;
+    budget?: BudgetEventMetadata;
+    // emitBudgetEvent (server/budget_gate.go) serializes the budget event flat
+    // at the top level; budgetEventMetadata parses these fields first and keeps
+    // the nested `budget` shape only as a fallback.
+    event?: string;
+    spent_usd?: number;
+    limit_usd?: number;
+    percent?: number;
+    end_reason?: string;
   };
   source_task_id?: string;
   inherited?: boolean;

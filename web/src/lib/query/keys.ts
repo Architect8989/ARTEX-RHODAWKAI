@@ -29,4 +29,13 @@ export const queryKeys = {
   skillUsage: (name: string, limit: number) => ["skillUsage", name, limit] as const,
   readSkillFile: (name: string, file: string) => ["readSkillFile", name, file] as const,
   taskJepa: (taskId: string) => ["taskJepa", taskId] as const,
+  // Scope authority (PR7/PR8): the compiled sealed manifests feeding the Scope
+  // Compiler panel and the Create Task manifest selector.
+  scopeManifests: (limit = 100) => ["scopeManifests", limit] as const,
+  // PEP audit-chain verification of one task's ledger (PR5); invalidated by the
+  // header badge's on-demand refresh.
+  taskAuditVerify: (taskId: string) => ["taskAuditVerify", taskId] as const,
+  // Live USD budget breaker snapshot (PR11); invalidated immediately on
+  // budget_warning / budget_breach SSE events.
+  taskBudget: (taskId: string) => ["taskBudget", taskId] as const,
 };

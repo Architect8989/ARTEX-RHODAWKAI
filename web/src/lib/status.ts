@@ -95,6 +95,16 @@ const audit: Record<string, StatusMeta> = {
   block: { label: t("Block"), tone: "red" },
 };
 
+// PEP audit-chain verification of one task's ledger (GET /api/audit/{task}/verify).
+// tampered is the high-visibility failure: the hash chain broke, so the recorded
+// egress history can no longer be trusted.
+const auditChain: Record<string, StatusMeta> = {
+  valid: { label: t("Audit valid"), tone: "green" },
+  tampered: { label: t("Audit tampered"), tone: "red" },
+  none: { label: t("No audit ledger"), tone: "slate" },
+  error: { label: t("Audit unavailable"), tone: "neutral" },
+};
+
 const node: Record<string, StatusMeta> = {
   observed: { label: t("Observed"), tone: "slate" },
   confirmed: { label: t("Confirmed"), tone: "green" },
@@ -126,6 +136,7 @@ const maps = {
   engine,
   goal,
   audit,
+  auditChain,
   node,
   delivery,
   planning,

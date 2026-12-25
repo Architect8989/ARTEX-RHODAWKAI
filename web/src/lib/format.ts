@@ -57,3 +57,13 @@ export function formatShortDateTime(
     ...(seconds ? { second: "2-digit" as const } : {}),
   });
 }
+
+/**
+ * USD amount as displayed in the budget breaker UI: "$12.34". Two decimals keep
+ * the breaker's bookkeeping readable (the ledger records sub-cent LLM spend);
+ * no thousands separator so the value stays copy/paste friendly.
+ */
+export function formatUsd(value: number | null | undefined, { empty = "—" }: { empty?: string } = {}): string {
+  if (value == null || !Number.isFinite(value)) return empty;
+  return `$${value.toFixed(2)}`;
+}

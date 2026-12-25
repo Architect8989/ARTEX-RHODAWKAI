@@ -5,6 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
@@ -50,8 +51,11 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
-import type { LLMProfile, Task } from "@/lib/types";
+import { queryKeys } from "@/lib/query/keys";
+import type { BudgetEventMetadata, LLMProfile, Task } from "@/lib/types";
 
+import { AuditChainBadge } from "./_components/audit-chain-badge";
+import { BudgetAlertBanner } from "./_components/budget-alert-banner";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
@@ -259,6 +263,23 @@ function TaskDetailInner() {
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
+  // Budget breaker banner (PR14): the sessions SSE stream forwards kind="budget"
+  // frames here; the same event invalidates the budget query so the overview
+  // card updates immediately, without waiting for its 5s poll.
+  const queryClient = useQueryClient();
+  const [budgetAlert, setBudgetAlert] = React.useState<BudgetEventMetadata | null>(null);
+  const running = task?.status === "running";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the id change itself is the trigger; switching tasks must clear the previous task's breaker banner
+  React.useEffect(() => {
+    setBudgetAlert(null);
+  }, [id]);
+  const handleBudgetEvent = React.useCallback(
+    (event: BudgetEventMetadata) => {
+      setBudgetAlert(event);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.taskBudget(id) });
+    },
+    [id, queryClient],
+  );
 
   React.useEffect(() => {
     api
@@ -462,6 +483,8 @@ function TaskDetailInner() {
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          {/* PEP audit-chain integrity badge (PR14): valid / tampered / no ledger, details on click */}
+          <AuditChainBadge taskId={task.id} live={running} />
           {planning && (
             <>
               <Tooltip>
@@ -537,6 +560,7 @@ function TaskDetailInner() {
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         <ScopeApprovalBanner key={id} taskId={id} />
+        {budgetAlert && <BudgetAlertBanner event={budgetAlert} onDismiss={() => setBudgetAlert(null)} />}
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
@@ -557,7 +581,12 @@ function TaskDetailInner() {
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
+          <SessionsTab
+            taskId={id}
+            taskPaused={task?.status === "paused"}
+            pendingIntercepts={pendingSummary.agents}
+            onBudgetEvent={handleBudgetEvent}
+          />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} />

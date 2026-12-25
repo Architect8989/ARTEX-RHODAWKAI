@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -20,14 +20,17 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
@@ -39,7 +42,7 @@ import {
   isSameFrontierKey,
   MAX_WAIVER_REASON_LEN,
 } from "@/lib/coverage-frontier";
-import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
+import { formatBytes, formatShortDateTime, formatTokens, formatUsd } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { queryKeys } from "@/lib/query/keys";
 import { scopeAddTarget } from "@/lib/scope-approval";
@@ -47,6 +50,7 @@ import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
   egressRecentLimit,
+  isEgressDenial,
   newestFirstEgressEntries,
   olderEgressEntriesHidden,
 } from "@/lib/task-egress-view";
@@ -1162,7 +1166,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       {/* Egress: what the per-task proxy enforces and its recent decisions */}
-      <TaskEgressCard taskId={taskId} />
+      <TaskEgressCard taskId={taskId} live={task?.status === "running"} />
+      {/* Live USD budget breaker (PR14) */}
+      <TaskBudgetCard taskId={taskId} />
       {/* World model: renders nothing while the optional feature is off and has recorded nothing */}
       <TaskJepaCard taskId={taskId} />
       {/* Heartbeat */}
@@ -1341,11 +1347,14 @@ function egressDecisionVariant(decision: string) {
 
 // TaskEgressCard shows what the per-task egress proxy actually enforces (the allowlist it was started
 // with) and what it decided lately, so an operator can tell a blocked host from an unapproved one.
-// Read-only; no polling — refresh re-reads on demand.
-function TaskEgressCard({ taskId }: { taskId: string }) {
+// PR14: while the task is running the audit tail is re-read every 2s (visibility-aware), so a
+// blocked probe surfaces within two seconds; the Denials-only/All filter and the deny/allow count
+// badges make refusals stand out without hiding the allowed baseline.
+function TaskEgressCard({ taskId, live = false }: { taskId: string; live?: boolean }) {
   const [view, setView] = React.useState<TaskEgressView | null>(null);
   const [err, setErr] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [denialsOnly, setDenialsOnly] = React.useState(false);
   // Switching between two task details keeps this card mounted, so a response must not land on the
   // task shown now; the request counter drops a response a newer read has superseded.
   const taskIdRef = React.useRef(taskId);
@@ -1373,6 +1382,13 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
     void load();
   }, [load]);
 
+  // Live PEP refresh: ≤2s polling only while the task is active, so blocked probes
+  // appear within two seconds; background tabs pause via setVisibleInterval.
+  React.useEffect(() => {
+    if (!live) return;
+    return setVisibleInterval(load, 2000);
+  }, [live, load]);
+
   // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
   // empty allowlist and a missing audit file that the response has not denied yet.
   if (!view && !err) return null;
@@ -1380,23 +1396,51 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
   const domains = view?.domains ?? [];
   const cidrs = view?.cidrs ?? [];
   const allowRuleCount = view?.allow_rule_count ?? 0;
+  const allEntries = view?.entries ?? [];
+  const denyCount = allEntries.filter((entry) => isEgressDenial(entry.decision)).length;
+  const allowCount = allEntries.length - denyCount;
   // Newest first, whether the backend appended the entries oldest- or
   // newest-first. The notice below also fires when this cap hides entries the
   // response still carries, so a slice of 11 to 100 is not silently truncated.
-  const allEntries = view?.entries ?? [];
-  const recent = newestFirstEgressEntries(allEntries, egressRecentLimit);
-  const olderHidden = olderEgressEntriesHidden(allEntries.length, recent.length, Boolean(view?.entries_truncated));
+  const entriesForView = denialsOnly ? allEntries.filter((entry) => isEgressDenial(entry.decision)) : allEntries;
+  const recent = newestFirstEgressEntries(entriesForView, egressRecentLimit);
+  const olderHidden = olderEgressEntriesHidden(entriesForView.length, recent.length, Boolean(view?.entries_truncated));
 
   return (
     <Card>
       <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
-        <CardTitle className="flex items-center gap-2 text-base">
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Task egress")}
           {view?.sandbox_mode ? <Badge variant="secondary">{view.sandbox_mode}</Badge> : null}
+          {view ? (
+            <>
+              <Badge variant="destructive">{t("Blocked {count}", { count: denyCount })}</Badge>
+              <Badge variant="secondary">{t("Allowed {count}", { count: allowCount })}</Badge>
+            </>
+          ) : null}
+          {live && <LiveDot label={t("Live")} />}
         </CardTitle>
-        <Button size="icon-xs" variant="ghost" aria-label={t("Refresh")} disabled={busy} onClick={() => void load()}>
-          <RefreshCwIcon className={busy ? "animate-spin" : undefined} />
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            size="xs"
+            variant={denialsOnly ? "default" : "outline"}
+            onClick={() => setDenialsOnly(true)}
+            aria-pressed={denialsOnly}
+          >
+            {t("Denials only")}
+          </Button>
+          <Button
+            size="xs"
+            variant={!denialsOnly ? "default" : "outline"}
+            onClick={() => setDenialsOnly(false)}
+            aria-pressed={!denialsOnly}
+          >
+            {t("All")}
+          </Button>
+          <Button size="icon-xs" variant="ghost" aria-label={t("Refresh")} disabled={busy} onClick={() => void load()}>
+            <RefreshCwIcon className={busy ? "animate-spin" : undefined} />
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
@@ -1453,9 +1497,152 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
             ))}
           </div>
         ) : (
-          <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+          <p className="text-muted-foreground text-xs">
+            {denialsOnly ? t("No denied connections in the recent window.") : t("No decisions recorded yet.")}
+          </p>
         )}
         {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+// LiveDot is the pulsing live chip shared by the live panels (egress, audit badge):
+// a small breathing dot plus a label, quiet enough to sit in a card title row.
+function LiveDot({ label }: { label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+      <span className="size-1 animate-pulse rounded-full bg-blue-500" />
+      {label}
+    </span>
+  );
+}
+
+// TaskBudgetCard (PR14): the live USD budget breaker view (PR11 snapshot API).
+// Shows spent vs. cap with a progress bar, remaining budget and the limit source;
+// the operator can set the task-level cap inline (PATCH max_cost_usd). The header
+// badge mirrors the breaker's 80% warning; budget_warning / budget_breach SSE
+// events invalidate this query immediately (see the detail page), so a breach
+// surfaces without waiting for the 5s poll.
+function TaskBudgetCard({ taskId }: { taskId: string }) {
+  const queryClient = useQueryClient();
+  const budget = useQuery({
+    queryKey: queryKeys.taskBudget(taskId),
+    queryFn: () => api.taskBudget(taskId),
+    refetchInterval: 5000,
+  });
+  const [editing, setEditing] = React.useState(false);
+  const [draft, setDraft] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
+  const [err, setErr] = React.useState("");
+
+  const snap = budget.data;
+
+  async function saveCap() {
+    const parsed = Number(draft);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setErr(t("Max Cost Breaker must be a positive number of USD"));
+      return;
+    }
+    setSaving(true);
+    setErr("");
+    try {
+      await api.setTaskMaxCostUsd(taskId, parsed);
+      toast.success(t("Budget cap updated"));
+      setEditing(false);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.taskBudget(taskId) });
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // No snapshot yet: on an unknown task the API answers 404 — before the first
+  // successful poll there is nothing trustworthy to render, so keep the card out.
+  if (!snap) return null;
+
+  const warning = snap.limit_usd > 0 && snap.total_usd >= snap.limit_usd * 0.8;
+  const pct = snap.limit_usd > 0 ? Math.min(100, Math.round((snap.total_usd / snap.limit_usd) * 100)) : 0;
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+          <CoinsIcon className="size-4 text-amber-500" /> {t("Budget breaker")}
+          {snap.breached ? (
+            <Badge variant="destructive">{t("Breached")}</Badge>
+          ) : warning ? (
+            <Badge variant="outline" className="border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-400">
+              {t("Warning")}
+            </Badge>
+          ) : null}
+        </CardTitle>
+        {!editing && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setDraft(
+                snap.limit_source === "task" && snap.limit_usd > 0 ? String(Number(snap.limit_usd.toFixed(2))) : "",
+              );
+              setErr("");
+              setEditing(true);
+            }}
+          >
+            <PencilIcon className="size-3.5" /> {t("Set cap")}
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <span className="text-2xl font-semibold tabular-nums">{formatUsd(snap.total_usd)}</span>
+          <span className="text-muted-foreground text-sm">
+            {t("of {limit} cap", { limit: formatUsd(snap.limit_usd) })}
+          </span>
+          <Badge variant="outline" className="ml-auto">
+            {snap.limit_source === "task"
+              ? t("Task cap")
+              : snap.limit_source === "env"
+                ? t("Platform cap")
+                : t("Default cap")}
+          </Badge>
+        </div>
+        <Progress value={pct} aria-label={t("Budget spent {percent}%", { percent: pct })} />
+        <div className="flex flex-wrap justify-between gap-2 text-muted-foreground text-xs">
+          <span>{t("Remaining {usd}", { usd: formatUsd(snap.remaining_usd) })}</span>
+          <span>{t("Last 24h {usd}", { usd: formatUsd(snap.spent_24h_usd) })}</span>
+        </div>
+        {editing && (
+          <div className="grid gap-2">
+            <Label htmlFor="budget-cap-usd">{t("Max Cost Breaker (USD)")}</Label>
+            <div className="flex items-center gap-2">
+              <Input
+                id="budget-cap-usd"
+                type="number"
+                min={0}
+                step="0.01"
+                className="w-40"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                autoFocus
+              />
+              <Button size="sm" onClick={() => void saveCap()} disabled={saving}>
+                {saving && <Spinner data-icon="inline-start" />}
+                {t("Save")}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setEditing(false)} disabled={saving}>
+                {t("Cancel")}
+              </Button>
+            </div>
+            {err ? <p className="text-xs text-red-500">{err}</p> : null}
+            <p className="text-muted-foreground text-xs">
+              {t(
+                "The breaker compares every turn's pre-charge estimate against this cap and hard-stops the task when the cap is reached (end_reason=budget).",
+              )}
+            </p>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

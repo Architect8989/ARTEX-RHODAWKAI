@@ -72,6 +72,7 @@ import type {
   TaskNode,
   TokenTotal,
 } from "@/lib/types";
+import { type BudgetEventMetadata, budgetEventMetadata } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import {
@@ -455,11 +456,18 @@ export function SessionsTab({
   taskId,
   taskPaused = false,
   pendingIntercepts,
+  onBudgetEvent,
 }: {
   taskId: string;
   taskPaused?: boolean;
   pendingIntercepts: InterceptPendingSummary["agents"];
+  /** Called with the metadata of every kind="budget" SSE frame (budget_warning / budget_breach). */
+  onBudgetEvent?: (event: BudgetEventMetadata) => void;
 }) {
+  // The SSE effect depends on taskId only; the callback rides a ref so a parent
+  // re-render never re-opens the stream.
+  const onBudgetEventRef = React.useRef(onBudgetEvent);
+  onBudgetEventRef.current = onBudgetEvent;
   const approvalFocus = useApprovalFocus({ taskId });
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
@@ -862,6 +870,12 @@ export function SessionsTab({
             a = JSON.parse(e.data) as Activity;
           } catch {
             return; // ignore malformed frame
+          }
+          // budget_warning / budget_breach reach the header banner and invalidate the
+          // budget query immediately (PR14); the frame still merges into the transcript.
+          if (a.kind === "budget") {
+            const budgetMeta = budgetEventMetadata(a.metadata);
+            if (budgetMeta) onBudgetEventRef.current?.(budgetMeta);
           }
           if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !llmToastSeqRef.current.has(a.seq)) {
             llmToastSeqRef.current.add(a.seq);
