@@ -2,6 +2,12 @@
 // Context Protocol (MCP) JSON-RPC 2.0 stdio transport so external MCP clients
 // and IDEs can inspect tasks, coverage, findings, and reports or launch tasks
 // and finding retests through ARTEX's authenticated HTTP API.
+//
+// Stage 4 (PR20): every tools/call is evaluated through the mcp/policy
+// facade BEFORE any HTTP request is dispatched — mutating tools are denied
+// locally with SCOPE_REQUIRED / APPROVAL_REQUIRED and zero backend calls,
+// unknown tools fail closed, and every tool output is scrubbed through
+// governance/redaction so secrets cannot leak to external MCP clients.
 package main
 
 import (
@@ -20,6 +26,8 @@ import (
 	"time"
 
 	"github.com/Rhodawk-AI/platform/config"
+	"github.com/Rhodawk-AI/platform/governance/redaction"
+	"github.com/Rhodawk-AI/platform/mcp/policy"
 )
 
 const (
@@ -159,6 +167,9 @@ type mcpTool struct {
 type mcpServer struct {
 	client *apiClient
 	tools  []mcpTool
+	// policy is the PR20 facade: every tools/call passes through it
+	// before any HTTP dispatch.
+	policy *policy.Engine
 }
 
 func newMCPServer(client *apiClient) *mcpServer {
@@ -175,6 +186,7 @@ func newMCPServer(client *apiClient) *mcpServer {
 
 	return &mcpServer{
 		client: client,
+		policy: &policy.Engine{},
 		tools: []mcpTool{
 			{
 				Name:        "artex_health",
@@ -196,13 +208,17 @@ func newMCPServer(client *apiClient) *mcpServer {
 			},
 			{
 				Name:        "artex_create_task",
-				Description: "Create a new ARTEX task with a target description, goal, and optional task_mode ('goal' or 'coverage') and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
+				Description: "Create a new ARTEX task with a target description, goal, and optional task_mode ('goal' or 'coverage') and coverage_profile ('web_api', 'auth_access', 'recon_surface'). Policy: requires scope_manifest_id (or scope_opt_out=true with a non-empty scope_opt_out_reason) and an explicit approve:true — denied locally with zero backend calls otherwise.",
 				InputSchema: obj(map[string]any{
-					"name":             str("optional display name for the task"),
-					"description":      str("target scope, context, and instructions"),
-					"goal":             str("primary security testing objective"),
-					"task_mode":        map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
-					"coverage_profile": map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
+					"name":                 str("optional display name for the task"),
+					"description":          str("target scope, context, and instructions"),
+					"goal":                 str("primary security testing objective"),
+					"task_mode":            map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
+					"coverage_profile":     map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
+					"scope_manifest_id":    str("id of the CompiledScopeManifest that authorizes this task (compile one with rhodawk_scope_compile)"),
+					"scope_opt_out":        map[string]any{"type": "boolean", "description": "explicit opt-out from scope binding; requires scope_opt_out_reason"},
+					"scope_opt_out_reason": str("required when scope_opt_out is true"),
+					"approve":              map[string]any{"type": "boolean", "description": "explicit operator approval; the call is denied with APPROVAL_REQUIRED without it"},
 				}, "description", "goal"),
 				Annotations: wr,
 			},
@@ -241,12 +257,83 @@ func newMCPServer(client *apiClient) *mcpServer {
 			},
 			{
 				Name:        "artex_start_finding_retest",
-				Description: "Start an independent vulnerability retest session for a finding.",
+				Description: "Start an independent vulnerability retest session for a finding. Policy: requires a valid finding_id bound to a non-empty scope_manifest_id and an explicit approve:true — denied locally with zero backend calls otherwise.",
 				InputSchema: obj(map[string]any{
-					"finding_id": str("numeric standalone finding ID"),
-					"notes":      str("optional supplementary operator notes for the retest"),
+					"finding_id":        str("numeric standalone finding ID"),
+					"scope_manifest_id": str("id of the CompiledScopeManifest that authorizes touching this finding"),
+					"notes":             str("optional supplementary operator notes for the retest"),
+					"approve":           map[string]any{"type": "boolean", "description": "explicit operator approval; the call is denied with APPROVAL_REQUIRED without it"},
 				}, "finding_id"),
 				Annotations: wr,
+			},
+			{
+				Name:        "rhodawk_scope_compile",
+				Description: "Compile a program scope (bug bounty handle/URL or manual patterns) into the hash-sealed CompiledScopeManifest that authorizes scoped work; returns the manifest id to pass as scope_manifest_id. Policy: requires an explicit approve:true (it produces a manifest, so it cannot require one).",
+				InputSchema: obj(map[string]any{
+					"handle":   str("bug bounty program handle or URL, e.g. hackerone.com/acme (omit for manual pattern mode)"),
+					"patterns": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "manual allow patterns when platform is manual"},
+					"excludes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional manual exclude patterns"},
+					"platform": map[string]any{"type": "string", "enum": []string{"hackerone", "bugcrowd", "intigriti", "yeswehack", "manual"}, "description": "platform for handle mode, or manual for pattern mode"},
+					"approve":  map[string]any{"type": "boolean", "description": "explicit operator approval; the call is denied with APPROVAL_REQUIRED without it"},
+				}),
+				Annotations: wr,
+			},
+			{
+				Name:        "rhodawk_list_scope_manifests",
+				Description: "List the compiled scope manifests available on this ARTEX deployment (read-only).",
+				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
+			},
+			{
+				Name:        "rhodawk_verify_audit",
+				Description: "Verify the hash-chained PEP audit ledger for a task (read-only).",
+				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
+				Annotations: ro,
+			},
+			{
+				Name:        "rhodawk_get_task_budget",
+				Description: "Get the per-task budget snapshot (spend, caps, breaker state) for a task (read-only).",
+				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
+				Annotations: ro,
+			},
+			{
+				Name:        "rhodawk_get_usd_summary",
+				Description: "Get the platform-wide USD spend summary with hard-breaker state (read-only).",
+				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
+			},
+			{
+				Name:        "rhodawk_validate_finding",
+				Description: "Run the 5-gate programmatic validator on a stored finding (POST /api/exploration/findings/{id}/validate). Policy: requires a valid finding_id bound to a non-empty scope_manifest_id and an explicit approve:true — denied locally with zero backend calls otherwise.",
+				InputSchema: obj(map[string]any{
+					"finding_id":        str("numeric finding ID to validate"),
+					"scope_manifest_id": str("id of the CompiledScopeManifest that authorizes touching this finding"),
+					"approve":           map[string]any{"type": "boolean", "description": "explicit operator approval; the call is denied with APPROVAL_REQUIRED without it"},
+				}, "finding_id"),
+				Annotations: wr,
+			},
+			{
+				Name:        "rhodawk_run_verify",
+				Description: "Run a hermetic verification harness (kind='chaos' zero-leakage egress test or kind='pi' prompt-injection lab) and return the signed receipt. Policy: requires a non-empty scope_manifest_id and an explicit approve:true — denied locally with zero backend calls otherwise.",
+				InputSchema: obj(map[string]any{
+					"kind":              map[string]any{"type": "string", "enum": []string{"chaos", "pi"}, "description": "which hermetic harness to run"},
+					"count":             map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "optional vector count for the chaos harness (default 120)"},
+					"scope_manifest_id": str("id of the CompiledScopeManifest that authorizes this verification run"),
+					"approve":           map[string]any{"type": "boolean", "description": "explicit operator approval; the call is denied with APPROVAL_REQUIRED without it"},
+				}, "kind"),
+				Annotations: wr,
+			},
+			{
+				Name:        "rhodawk_list_verify_receipts",
+				Description: "List the stored chaos/PI verification receipts, newest first (read-only).",
+				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
+			},
+			{
+				Name:        "rhodawk_mcp_policy_status",
+				Description: "Get the active rhodawk-mcp policy contract (scope_required, approval_required, read_only_tools, gated_tools, version) from GET /api/mcp/policy (read-only).",
+				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
 			},
 		},
 	}
@@ -261,9 +348,44 @@ func validateNumericID(raw, label string) (string, error) {
 	return strconv.FormatInt(n, 10), nil
 }
 
+// policyDenial is a structured policy-facade rejection. The MCP result text
+// is the JSON document {"code","tool","reason"} so MCP clients and IDEs can
+// branch on the code instead of parsing prose.
+type policyDenial struct {
+	code   string
+	tool   string
+	reason string
+}
+
+func (d *policyDenial) Error() string {
+	return fmt.Sprintf("%s: %s", d.code, d.reason)
+}
+
+func (d *policyDenial) resultJSON() string {
+	b, err := json.Marshal(map[string]string{"code": d.code, "tool": d.tool, "reason": d.reason})
+	if err != nil {
+		// Marshal of three plain strings cannot fail; keep a safe
+		// literal anyway so the denial is never lost.
+		return fmt.Sprintf(`{"code":%q,"tool":%q,"reason":"policy denial"}`, d.code, d.tool)
+	}
+	return string(b)
+}
+
 func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
 	if len(bytes.TrimSpace(rawArgs)) == 0 {
 		rawArgs = json.RawMessage(`{}`)
+	}
+	var argMap map[string]any
+	if err := json.Unmarshal(rawArgs, &argMap); err != nil {
+		return "", fmt.Errorf("invalid arguments: must be a JSON object: %w", err)
+	}
+	// PR20 policy facade: gate EVERY call before any HTTP dispatch. A
+	// denial never leaves this process.
+	if s.policy == nil {
+		s.policy = &policy.Engine{}
+	}
+	if d := s.policy.Evaluate(name, argMap); !d.Allowed {
+		return "", &policyDenial{code: d.Code, tool: name, reason: d.Reason}
 	}
 	switch name {
 	case "artex_health":
@@ -284,11 +406,14 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id, nil)
 	case "artex_create_task":
 		var a struct {
-			Name            string `json:"name"`
-			Description     string `json:"description"`
-			Goal            string `json:"goal"`
-			TaskMode        string `json:"task_mode"`
-			CoverageProfile string `json:"coverage_profile"`
+			Name              string `json:"name"`
+			Description       string `json:"description"`
+			Goal              string `json:"goal"`
+			TaskMode          string `json:"task_mode"`
+			CoverageProfile   string `json:"coverage_profile"`
+			ScopeManifestID   string `json:"scope_manifest_id"`
+			ScopeOptOut       bool   `json:"scope_opt_out"`
+			ScopeOptOutReason string `json:"scope_opt_out_reason"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return "", fmt.Errorf("invalid arguments: %w", err)
@@ -306,6 +431,13 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		}
 		if p := strings.TrimSpace(a.CoverageProfile); p != "" {
 			payload["coverage_profile"] = p
+		}
+		if m := strings.TrimSpace(a.ScopeManifestID); m != "" {
+			payload["scope_manifest_id"] = m
+		}
+		if a.ScopeOptOut {
+			payload["scope_opt_out"] = true
+			payload["scope_opt_out_reason"] = strings.TrimSpace(a.ScopeOptOutReason)
 		}
 		return s.client.do(ctx, http.MethodPost, "/api/tasks", payload)
 	case "artex_list_findings":
@@ -397,8 +529,86 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			body["notes"] = notes
 		}
 		return s.client.do(ctx, http.MethodPost, "/api/exploration/findings/"+id+"/retests", body)
+	case "rhodawk_scope_compile":
+		// The whole argument object is the compile request body
+		// (handle/patterns/excludes/platform); policy-only arguments
+		// are consumed by the facade and never forwarded.
+		body := map[string]any{}
+		if err := json.Unmarshal(rawArgs, &body); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		delete(body, "approve")
+		delete(body, "scope_manifest_id")
+		return s.client.do(ctx, http.MethodPost, "/api/scope/compile", body)
+	case "rhodawk_list_scope_manifests":
+		return s.client.do(ctx, http.MethodGet, "/api/scope/manifests", nil)
+	case "rhodawk_verify_audit":
+		var a struct {
+			TaskID string `json:"task_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		id, err := validateNumericID(a.TaskID, "task_id")
+		if err != nil {
+			return "", err
+		}
+		return s.client.do(ctx, http.MethodGet, "/api/audit/"+id+"/verify", nil)
+	case "rhodawk_get_task_budget":
+		var a struct {
+			TaskID string `json:"task_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		id, err := validateNumericID(a.TaskID, "task_id")
+		if err != nil {
+			return "", err
+		}
+		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id+"/budget", nil)
+	case "rhodawk_get_usd_summary":
+		return s.client.do(ctx, http.MethodGet, "/api/usd/summary", nil)
+	case "rhodawk_validate_finding":
+		var a struct {
+			FindingID string `json:"finding_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		id, err := validateNumericID(a.FindingID, "finding_id")
+		if err != nil {
+			return "", err
+		}
+		return s.client.do(ctx, http.MethodPost, "/api/exploration/findings/"+id+"/validate", map[string]any{})
+	case "rhodawk_run_verify":
+		var a struct {
+			Kind  string `json:"kind"`
+			Count int    `json:"count"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		kind := strings.TrimSpace(a.Kind)
+		if kind != "chaos" && kind != "pi" {
+			return "", errors.New(`kind must be "chaos" or "pi"`)
+		}
+		body := map[string]any{"kind": kind}
+		if a.Count > 0 {
+			if a.Count < 1 || a.Count > 500 {
+				return "", errors.New("count must be within 1..500")
+			}
+			body["count"] = a.Count
+		}
+		return s.client.do(ctx, http.MethodPost, "/api/verify/run", body)
+	case "rhodawk_list_verify_receipts":
+		return s.client.do(ctx, http.MethodGet, "/api/verify/receipts", nil)
+	case "rhodawk_mcp_policy_status":
+		return s.client.do(ctx, http.MethodGet, "/api/mcp/policy", nil)
 	default:
-		return "", fmt.Errorf("unknown tool: %s", name)
+		// The policy engine already failed this closed; keep the
+		// belt-and-suspenders default for direct callers.
+		return "", &policyDenial{code: policy.CodeUnknownTool, tool: name,
+			reason: "unknown tool is not part of the rhodawk-mcp policy facade"}
 	}
 }
 
@@ -440,13 +650,26 @@ func (s *mcpServer) handleRequest(ctx context.Context, req rpcRequest) *rpcRespo
 		}
 		text, err := s.callTool(ctx, p.Name, p.Arguments)
 		if err != nil {
+			var denial *policyDenial
+			if errors.As(err, &denial) {
+				// Structured PR20 denial: the result text is
+				// the JSON {"code","tool","reason"} document.
+				return reply(map[string]any{
+					"content": []map[string]any{{"type": "text", "text": redaction.RedactString(denial.resultJSON())}},
+					"isError": true,
+				}, nil)
+			}
+			// Every error text is scrubbed before it reaches the
+			// external MCP client.
 			return reply(map[string]any{
-				"content": []map[string]any{{"type": "text", "text": err.Error()}},
+				"content": []map[string]any{{"type": "text", "text": redaction.RedactString(err.Error())}},
 				"isError": true,
 			}, nil)
 		}
+		// PR20: scrub every tool output through the one authoritative
+		// redactor before it leaves for the external MCP client/IDE.
 		return reply(map[string]any{
-			"content": []map[string]any{{"type": "text", "text": text}},
+			"content": []map[string]any{{"type": "text", "text": redaction.RedactString(text)}},
 		}, nil)
 	default:
 		return reply(nil, &rpcError{Code: -32601, Message: "method not found: " + req.Method})
