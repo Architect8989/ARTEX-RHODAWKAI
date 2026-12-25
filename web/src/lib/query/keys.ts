@@ -38,4 +38,19 @@ export const queryKeys = {
   // Live USD budget breaker snapshot (PR11); invalidated immediately on
   // budget_warning / budget_breach SSE events.
   taskBudget: (taskId: string) => ["taskBudget", taskId] as const,
+  // Chaos / prompt-injection verification receipts (PR17); the runner card
+  // prepends a fresh receipt after a synchronous POST /verify/run.
+  verifyReceipts: () => ["verifyReceipts"] as const,
+  verifyReceipt: (id: string) => ["verifyReceipt", id] as const,
+  // Platform USD spend telemetry window (PR18); one key per selected window.
+  usdSummary: (days: number) => ["usdSummary", days] as const,
+  // rhodawk-mcp governance policy contract (PR18); static per backend build.
+  mcpPolicy: () => ["mcpPolicy"] as const,
+  // AGPL §13 source disclosure (PR18); public and static per build.
+  versionSource: () => ["versionSource"] as const,
+  // Task list for pickers (containment audit verifier); the dashboard polls the
+  // same endpoint independently with its own cache.
+  tasks: () => ["tasks"] as const,
+  // Startup health/isolation snapshot for the containment posture card.
+  health: () => ["health"] as const,
 };

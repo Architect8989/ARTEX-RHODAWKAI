@@ -25,6 +25,7 @@ import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer } from "@/lib/types";
 
+import { McpPolicyCard } from "./_components/mcp-policy-card";
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
 const VISIBILITY_TOAST = "mcp-visibility-failed";
@@ -511,6 +512,8 @@ export default function MCPPage() {
           </Card>
         ))}
       </div>
+
+      <McpPolicyCard />
 
       <Sheet open={open} onOpenChange={(next) => dispatch({ type: "editorChanged", patch: { open: next } })}>
         <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-lg">

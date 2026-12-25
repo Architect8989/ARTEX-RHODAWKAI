@@ -31,6 +31,7 @@ import type { Settings } from "@/lib/types";
 
 import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
+import { SourceDisclosureCard } from "./source-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
@@ -952,6 +953,10 @@ export default function SystemSettingsPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* AGPL §13 source disclosure (PR18): full-width below the settings columns so every
+          console user can reach the exact source build. */}
+      <SourceDisclosureCard />
     </div>
   );
 }

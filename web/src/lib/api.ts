@@ -76,12 +76,14 @@ import type {
   LLMTask,
   MCPServer,
   MCPTool,
+  McpPolicy,
   MissingSkill,
   ModelTokenStat,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  PlatformValidation,
   PromptVar,
   PromptVersion,
   ScopeCompileResult,
@@ -94,6 +96,7 @@ import type {
   SharedBrowserStatus,
   SkillCall,
   SkillItem,
+  SourceInfo,
   SSProject,
   SSTask,
   Stats,
@@ -134,7 +137,9 @@ import type {
   TrafficResp,
   TrafficStreamDirection,
   TrafficStreamPage,
+  USDSummary,
   UsageStats,
+  VerifyReceipt,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -412,6 +417,7 @@ export const api = {
       latest_version?: string;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
     }>("/health"),
+  versionSource: () => get<SourceInfo>("/version/source"),
   targetGatePosture: (signal?: AbortSignal) =>
     http<{
       ungated_unfinished_tasks: number;
@@ -674,6 +680,9 @@ export const api = {
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
   // Live USD budget breaker view of this task (PR11): spent/limit/remaining and the breach state.
   taskBudget: (id: string) => get<TaskBudgetSnapshot>(`/tasks/${id}/budget`),
+  // usdSummary is the platform-wide USD ledger window (PR18): days 1..90
+  // (default 7), zero-filled daily buckets oldest → newest.
+  usdSummary: (days: number) => get<USDSummary>(`/usd/summary?days=${days}`),
 
   // ---- Scope authority (PR7 compiler / PR8 manifests) ----
   // Compile a sealed scope manifest: Program Handle mode (handle [+ platform]) or Manual
@@ -874,7 +883,13 @@ export const api = {
       for (const [k, v] of findingFilterParams(opts.filters)) p.set(k, v);
     }
     const r = await apiFetch(`/exploration/findings/export?${p.toString()}`);
-    if (!r.ok) throw new Error(t("Export failed: {error}", { error: r.status }));
+    if (!r.ok) {
+      // Keep the machine-readable code: the export lock answers 422 with code
+      // REPORT_NOT_READY (and rejection_reasons in the message context), which
+      // the findings page turns into an actionable notice.
+      const { message, code } = await errorInfo(r, t("Export failed: {error}", { error: r.status }));
+      throw new ApiError(message, r.status, code);
+    }
     const blob = await r.blob();
     // Prefer the backend's Content-Disposition for the filename; fall back to a default name.
     const disp = r.headers.get("Content-Disposition") ?? "";
@@ -892,6 +907,15 @@ export const api = {
   getFinding: (id: string, contextTaskId?: string) =>
     get<Finding>(
       `/exploration/findings/${id}${contextTaskId ? `?context_task=${encodeURIComponent(contextTaskId)}` : ""}`,
+    ),
+  // runFindingValidation triggers the 5-gate platform validator for one finding
+  // (PR15): synchronous — the response carries the fresh verdict and the
+  // report-ready bit. 502 {code:"VALIDATION_FAILED"} when the validator ran and
+  // refused / failed, 503 {code:"VALIDATOR_UNAVAILABLE"} when this deployment
+  // has no validator wired, 404 for an unknown finding id.
+  runFindingValidation: (id: string) =>
+    post<{ finding_id: string; platform_validation: PlatformValidation | null; report_ready: boolean }>(
+      `/exploration/findings/${encodeURIComponent(id)}/validate`,
     ),
   findingTraffic: (id: string, contextTask?: string) =>
     get<FindingTraffic>(
@@ -1088,6 +1112,19 @@ export const api = {
   // Start a fresh main-agent session segment (does not touch the task's graph/assets/goal).
   newMainSession: (task: string) =>
     post<{ seq: number; created_at: string; current: number }>(`/exploration/main-session/new${tq(task)}`),
+
+  // ---- verification receipts (PR17): chaos / prompt-injection self-verification ----
+  // verifyRun triggers one harness run synchronously — the response is the stored
+  // receipt. 400 for a bad kind or an out-of-range count (1..500), 502 on runner
+  // infrastructure failure, 503 {"error":"verification runner is not configured…"}
+  // when the deployment has no verify root wired.
+  verifyRun: (kind: "chaos" | "pi", count?: number) =>
+    post<VerifyReceipt>(`/verify/run`, count === undefined ? { kind } : { kind, count }),
+  // verifyReceipts lists the stored receipts newest-first, wrapped in {receipts}.
+  verifyReceipts: () => get<{ receipts: VerifyReceipt[] }>(`/verify/receipts`).then((r) => arr(r.receipts)),
+  // verifyReceipt fetches one receipt; 404 when the id is unknown, 500 when the
+  // content no longer matches its receipt_sha256.
+  verifyReceipt: (id: string) => get<VerifyReceipt>(`/verify/receipts/${encodeURIComponent(id)}`),
 
   // ---- traffic / audit / report / chat ----
   audit: (task?: string) => get<Audit>(`/audit${tq(task)}`),
@@ -1602,6 +1639,10 @@ export const api = {
 
   // ---- mcp ----
   mcpServers: () => get<{ servers: MCPServer[] }>("/mcp").then((r) => arr(r.servers)),
+  // mcpPolicy fetches the active rhodawk-mcp governance contract (PR18): a
+  // static document served by the MCP policy backend. Deployments without the
+  // policy backend answer 404 — the panel degrades to an availability notice.
+  mcpPolicy: () => get<McpPolicy>("/mcp/policy"),
   saveMcpServer: (m: Partial<MCPServer>) => post<{ id: number }>("/mcp", m),
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),

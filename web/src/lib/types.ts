@@ -516,6 +516,113 @@ export interface AuditChainVerify {
   verified_at: string;
 }
 
+// ---- 5-gate platform validation (PR15/PR16) ----
+
+// PlatformValidation mirrors the validator verdict stored on a finding row
+// (db.PlatformValidation, server/finding_validation.go): one run of the 5-gate
+// non-AI validator. status is the overall verdict — "validated_finding" (every
+// gate passed), "rejected" (a gate killed the finding), "needs_evidence" or
+// "scanner_hit" — and gate_verdict is the vendored validator's own verdict
+// ("pass" | "kill" | "downgrade"). rejection_reasons and verifier_trace are
+// always materialized (never null) by the backend.
+export interface PlatformValidation {
+  status: string;
+  gate_verdict: string;
+  technically_confirmed: boolean;
+  chain_required_unproven: boolean;
+  scope_enforced: boolean;
+  evidence_linked: boolean;
+  rejection_reasons: string[];
+  verifier_trace: Record<string, unknown>[];
+  vuln_class?: string;
+  evidence_id?: string;
+  generated_at?: string;
+}
+
+// ---- Verification receipts (PR17) ----
+
+// VerifyReceipt is the structured verdict one chaos / prompt-injection
+// self-verification harness run leaves behind (verify.Receipt, POST
+// /api/verify/run and GET /api/verify/receipts[/{id}]). gates holds the named
+// gate results; the counters are kind-specific (chaos: vectors/blocked/leaked +
+// audit_chain_valid/audit_entries, pi: checks_passed/checks_total) and omitted
+// when not applicable; error is set on infrastructure failures (empty gates).
+export interface VerifyReceipt {
+  id: string; // "chaos-20260101-120000-ab12" | "pi-…"
+  kind: "chaos" | "pi" | string;
+  mode: string; // "hermetic" | "enclave"
+  passed: boolean;
+  gates: Record<string, boolean>;
+  vectors?: number;
+  blocked?: number;
+  leaked?: number;
+  checks_passed?: number;
+  checks_total?: number;
+  audit_chain_valid?: boolean;
+  audit_entries?: number;
+  error?: string;
+  generated_at: string; // UTC RFC3339
+  receipt_sha256: string;
+}
+
+// ---- USD spend telemetry (PR18) ----
+
+// USDDay is one zero-filled UTC day of the platform USD ledger window
+// (db.USDDay). Note the per-day fields are cost_usd / calls — the top-level
+// window totals are total_usd / total_calls.
+export interface USDDay {
+  date: string; // "YYYY-MM-DD" (UTC)
+  cost_usd: number;
+  calls: number;
+  error_calls: number;
+}
+
+// USDSummary is the GET /api/usd/summary?days={1..90} response (db.USDSummary):
+// the window totals plus one entry per day, oldest → newest, every day in the
+// window present (zero-filled).
+export interface USDSummary {
+  days: number;
+  total_usd: number;
+  total_calls: number;
+  error_calls: number;
+  daily: USDDay[];
+}
+
+// ---- MCP governance policy (PR18) ----
+
+// McpGateSpec describes one gated tool in the rhodawk-mcp policy contract
+// (policy.GateSpec): which gates (scope, approval) the tool is behind and the
+// human-readable rule notes.
+export interface McpGateSpec {
+  tool: string;
+  category: string; // "scope_compile" | "active"
+  scope_required: boolean;
+  approval_required: boolean;
+  notes?: string;
+}
+
+// McpPolicy is the GET /api/mcp/policy response (policy.Contract): the active
+// governance contract — the policy version, whether SCOPE_REQUIRED /
+// APPROVAL_REQUIRED are globally enforced, the read-only tool allowlist and the
+// gated tool table.
+export interface McpPolicy {
+  version: string;
+  scope_required: boolean;
+  approval_required: boolean;
+  read_only_tools: string[];
+  gated_tools: McpGateSpec[];
+}
+
+// ---- AGPL §13 source disclosure (PR18) ----
+
+// SourceInfo is the GET /api/version/source response (public route): the AGPL
+// §13 source disclosure — the repo, the license and the exact build commit.
+export interface SourceInfo {
+  repo: string;
+  license: string;
+  commit: string;
+}
+
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
 
 // Structured asset scope rules submitted when creating a company.
@@ -662,6 +769,11 @@ export interface Finding {
   verification_note?: string; // why the status was reached; empty when verified
   counterevidence?: string; // what was tested and did not work; optional, omitted when empty
   confidence_rationale?: string; // why the conclusion holds; optional, omitted when empty
+  // PR16 5-gate validator: the verdict of the last non-AI validator run (null =
+  // never validated) and the computed report-ready bit (validated_finding +
+  // scope_enforced + evidence_linked) that also locks finding/report export.
+  platform_validation?: PlatformValidation | null;
+  report_ready?: boolean;
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
