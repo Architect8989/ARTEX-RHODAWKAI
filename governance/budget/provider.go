@@ -16,6 +16,7 @@ import (
 	"iter"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
 )
@@ -199,11 +200,25 @@ func (p *gateProvider) afterTurn(ctx context.Context, usage llm.Usage, callErr e
 	}
 }
 
+// ledgerWriteTimeout bounds each detached ledger write (see Gate.book). A var
+// so tests can shrink it instead of waiting the production 5 seconds.
+var ledgerWriteTimeout = 5 * time.Second
+
 func (g *Gate) book(ctx context.Context, e Entry) {
 	if g.store == nil {
 		return
 	}
-	if err := g.store.InsertUSDLedger(ctx, e); err != nil && g.onBookErr != nil {
+	// The ledger row must survive the turn that produced it. A turn that
+	// aborts or pauses (consumer stops mid-stream, kill, budget round end,
+	// BUG-007 $0.00 error bookings) cancels its context BEFORE afterTurn
+	// runs, so inheriting ctx made InsertUSDLedger fail with "context
+	// canceled" and the row was dropped ([usd-budget] ledger insert
+	// failed). Detach from the parent's cancellation — values still flow
+	// through — and bound the write with a short timeout so a wedged DB
+	// cannot pin the turn goroutine.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
+	defer cancel()
+	if err := g.store.InsertUSDLedger(writeCtx, e); err != nil && g.onBookErr != nil {
 		g.onBookErr(err)
 	}
 }

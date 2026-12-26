@@ -1461,22 +1461,16 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	// default is 0600; the env knobs only ever relax the read side).
 	pepLocal := b.localPEPDir(taskID)
 	pepHost := b.hostPEPDir(ctx, taskID)
-	for _, d := range []struct {
-		name string
-		mode os.FileMode
-	}{
-		{"ca-priv", 0o700},
-		{"ca-pub", 0o755},
-		{"audit", 0o755},
-	} {
-		dir := filepath.Join(pepLocal, d.name)
-		if err := os.MkdirAll(dir, d.mode); err != nil {
-			return "", fmt.Errorf("create pep dir %s: %w", dir, err)
-		}
-		if err := os.Chmod(dir, d.mode); err != nil {
-			return "", fmt.Errorf("chmod pep dir %s: %w", dir, err)
-		}
-		_ = os.Chown(dir, PEPUID, PEPGID)
+	// Creates ca-priv/ca-pub/audit with their strict modes. Idempotent on
+	// resume/re-entry: chmodPEPDir skips directories that already carry
+	// exactly the required mode (they are owned by 10003:10003 by then and
+	// the runner holds no CAP_FOWNER), repairPEPDirContents never re-chowns
+	// files the PEP already owns and skips unlistable PEP-owned dirs (a
+	// 0700 ca-priv cannot be listed by a cap_drop: ALL runner), and on
+	// initial creation each chmod still runs BEFORE the chown hands the
+	// directory to the PEP user.
+	if err := ensurePEPStateDirs(pepLocal); err != nil {
+		return "", err
 	}
 
 	spec := map[string]any{
