@@ -73,9 +73,9 @@ func legacyAffinityServer(t *testing.T, mode string) (*Server, int64) {
 	if err := m.pg.SetActiveProfile(id); err != nil {
 		t.Fatal(err)
 	}
-	cfg, ok := s.loadLLMConfig()
-	if !ok {
-		t.Fatal("load active profile")
+	cfg, ok, loadErr := s.loadLLMConfig()
+	if !ok || loadErr != nil {
+		t.Fatalf("load active profile: ok=%v err=%v", ok, loadErr)
 	}
 	if err := s.applyLLM(cfg); err != nil {
 		t.Fatal(err)

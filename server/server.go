@@ -382,13 +382,21 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
-	// precedence: persisted DB config > env.
-	if cfg, ok := s.loadLLMConfig(); ok {
+	// precedence: persisted DB config > env. The env config is only a
+	// fallback when the DB has NO active profile at all: an active profile
+	// that exists but does not load must fail fast (engine idle) instead
+	// of silently running every task role on a different, env-configured
+	// provider — e.g. an unallowlisted Ollama default whose every request
+	// is then refused by the model URL guard.
+	cfg, ok, activeErr := s.loadLLMConfig()
+	if ok {
 		if err := s.applyLLM(cfg); err != nil {
 			log.Printf("[engine] saved LLM config init failed — engine idle: %v", err)
 		} else {
 			log.Printf("[engine] LLM configured from DB: %s / %s", cfg.Provider(), cfg.Model)
 		}
+	} else if activeErr != nil {
+		log.Printf("[engine] active LLM profile unusable — engine idle, refusing env fallback: %v", activeErr)
 	} else if cfg, ok := agent.FromEnv(); ok {
 		if err := s.applyLLM(cfg); err != nil {
 			log.Printf("[engine] env provider init failed — engine idle: %v", err)
@@ -518,19 +526,36 @@ func (s *Server) agentRunSeconds(key string) int {
 }
 
 // loadLLMConfig reads the active LLM profile from PG (llm_profiles).
-func (s *Server) loadLLMConfig() (agent.Config, bool) {
+//
+// The three return values distinguish the two ways the active provider can be
+// absent: (ok=true) the active profile loaded and yielded a usable config;
+// (ok=false, err=nil) NO active profile is configured in the DB — falling
+// back to the environment config is then the documented precedence; and
+// (ok=false, err!=nil) an active profile EXISTS but did not yield a usable
+// provider (DB read failed, or the profile is unusable, e.g. no API key).
+// Callers must fail fast on the last case instead of silently inheriting the
+// env config: on the live target a misloaded active profile let the
+// ARTEX_LLM_* environment config (an unallowlisted host.docker.internal:11434
+// Ollama default) become the global provider for every task role, and both
+// task turn-1 execution and goal decomposition failed per request with
+// "endpoint URL host is not allowed".
+func (s *Server) loadLLMConfig() (agent.Config, bool, error) {
 	p, err := s.m.pg.ActiveProfile()
-	if err != nil || p == nil {
-		return agent.Config{}, false
+	if err != nil {
+		return agent.Config{}, false, fmt.Errorf("read active LLM profile: %w", err)
+	}
+	if p == nil {
+		return agent.Config{}, false, nil
 	}
 	cfg, ok := configFromProfile(p)
 	s.applyProfileRetry(&cfg, p)
-	if ok {
-		s.cfgMu.Lock()
-		s.llmProf = p.Name
-		s.cfgMu.Unlock()
+	if !ok {
+		return agent.Config{}, false, fmt.Errorf("active LLM profile %q (%s / %s) is not usable: no API key", p.Name, p.Format, p.Model)
 	}
-	return cfg, ok
+	s.cfgMu.Lock()
+	s.llmProf = p.Name
+	s.cfgMu.Unlock()
+	return cfg, true, nil
 }
 
 func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
@@ -608,10 +633,15 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 
 // reapplyActiveProfile hot-reloads the engine from the active DB profile so that
 // saving or activating a profile takes effect without a restart. Best-effort:
-// logs on failure and leaves the running engine untouched.
+// logs on failure and leaves the running engine untouched. A present-but-
+// unusable active profile is logged loudly (same fail-fast rule as startup:
+// it must not silently push the engine onto an env-configured provider).
 func (s *Server) reapplyActiveProfile() {
-	cfg, ok := s.loadLLMConfig()
+	cfg, ok, activeErr := s.loadLLMConfig()
 	if !ok {
+		if activeErr != nil {
+			log.Printf("[engine] active LLM profile unusable, engine left untouched: %v", activeErr)
+		}
 		return
 	}
 	if err := s.applyLLM(cfg); err != nil {
@@ -1795,8 +1825,13 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	// Build the runtime provider from the complete persisted configuration.
 	// This also keeps global and profile-bound calls on the same settings.
 	var ok bool
-	if cfg, ok = s.loadLLMConfig(); !ok {
-		writeErr(w, 500, "saved provider is unavailable")
+	var activeErr error
+	if cfg, ok, activeErr = s.loadLLMConfig(); !ok {
+		msg := "saved provider is unavailable"
+		if activeErr != nil {
+			msg += ": " + activeErr.Error()
+		}
+		writeErr(w, 500, msg)
 		return
 	}
 	if err := s.applyLLM(cfg); err != nil {
