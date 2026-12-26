@@ -1,0 +1,144 @@
+package sandbox
+
+// pep_dirs.go — idempotent permission and ownership management for the
+// runner-local PEP state directories (_pep/<task>/{ca-priv,ca-pub,audit}).
+//
+// Live-target bugs this guards against on task resume/re-entry (artex-runner
+// runs as uid 0 with cap_drop: [ALL], keeping only CHOWN; the PEP state dirs
+// and their contents are owned by 10003:10003 (rhodawk-pep)):
+//
+//   - chmod EPERM: an unconditional os.Chmod on a 10003-owned directory
+//     fails with "operation not permitted" (no CAP_FOWNER) even when the mode
+//     is already exactly what containment requires — "chmod pep dir
+//     /app/data/egress-audit/_pep/9/ca-priv: operation not permitted" — which
+//     surfaced as HTTP 500 and paused the task with sandbox_unavailable.
+//     chmodPEPDir stats first and skips directories that already conform.
+//
+//   - read EACCES: a 0700 ca-priv owned by 10003:10003 cannot be listed by a
+//     runner without CAP_DAC_READ_SEARCH — "list pep dir
+//     /app/data/egress-audit/_pep/<id>/ca-priv: open ...: permission denied".
+//     repairPEPDirContents skips unlistable directories that already belong
+//     to the PEP user (their contents are the PEP's own and MUST stay
+//     unreadable to the runner — Stage-1 containment) and only fails when the
+//     unlistable directory is genuinely not PEP-owned.
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// Indirections over the os package so unit tests can observe the calls and
+// simulate the live-target conditions (an os.Chmod that fails with EPERM on a
+// directory owned by another uid, an os.ReadDir that fails with EACCES on a
+// 0700 PEP-owned directory, ...).
+var (
+	pepChmod   = os.Chmod
+	pepChown   = os.Chown
+	pepReadDir = os.ReadDir
+	pepStat    = os.Stat
+)
+
+// chmodPEPDir sets mode on one PEP state dir unless the directory already has
+// exactly that permission set.
+//
+// A directory whose perms already match never touches os.Chmod — that is what
+// makes repeated/resumed PEP directory setup idempotent under a runner that
+// cannot chmod 10003-owned paths. A genuinely wrong mode still attempts the
+// chmod: on initial creation the runner owns the fresh directory, so it
+// succeeds, and a real mismatch (e.g. ca-priv wider than 0700) on a
+// PEP-owned directory fails loudly — containment modes are never silently
+// ignored.
+func chmodPEPDir(dir string, mode os.FileMode) error {
+	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm() == mode {
+		return nil
+	}
+	return pepChmod(dir, mode)
+}
+
+// pepDirOwnedByPEP reports whether path is owned by the PEP user (10003).
+func pepDirOwnedByPEP(path string) (bool, error) {
+	fi, err := pepStat(path)
+	if err != nil {
+		return false, err
+	}
+	uid, _, ok := pepFileOwner(fi)
+	return ok && uid == PEPUID, nil
+}
+
+// repairPEPDirContents hands every entry inside one PEP state dir that is not
+// yet owned by the PEP user (10003:10003) to the PEP user. Best-effort per
+// entry, exactly like the directory chown in ensureTaskPEP: a root-less
+// runner that cannot chown fails loudly later anyway (the PEP entrypoint's
+// write probe refuses to start), never with a half-owned PEP here.
+func repairPEPDirContents(dir string) error {
+	entries, err := pepReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil // gone between MkdirAll and here: nothing to repair
+		}
+		if errors.Is(err, os.ErrPermission) {
+			owned, statErr := pepDirOwnedByPEP(dir)
+			if statErr == nil && owned {
+				// A 0700 dir owned by 10003:10003 cannot be listed by a
+				// cap_drop: [ALL] runner — and it already belongs to the PEP
+				// user, so its contents are theirs to manage. Skip cleanly;
+				// Stage-1 containment requires the runner to never read them.
+				return nil
+			}
+			return fmt.Errorf("list pep dir %s: %w", dir, err)
+		}
+		return fmt.Errorf("list pep dir %s: %w", dir, err)
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			// The entry vanished between ReadDir and Info (the PEP writes
+			// these dirs live). Nothing to repair this pass; the next ensure
+			// pass re-checks.
+			continue
+		}
+		if uid, gid, ok := pepFileOwner(info); ok && uid == PEPUID && gid == PEPGID {
+			// Already the PEP user's: a redundant os.Chown would fail with
+			// EPERM once CAP_CHOWN is dropped, so skip it.
+			continue
+		}
+		_ = pepChown(filepath.Join(dir, e.Name()), PEPUID, PEPGID)
+	}
+	return nil
+}
+
+// ensurePEPStateDirs creates the three runner-local PEP state directories
+// under pepLocal with their strict modes and repairs their contents' ownership.
+// chmod always runs BEFORE the chown to 10003:10003: on initial creation the
+// directory is still runner-owned, so the chmod lands, and only afterwards is
+// it handed to the PEP user (once chowned, the runner without CAP_FOWNER could
+// no longer correct it).
+//
+// Extracted from ensureTaskPEP so the resume/re-entry path is unit-testable
+// without Docker. Error messages keep the exact "chmod pep dir %s" and
+// "list pep dir %s" prefixes the runner logs today.
+func ensurePEPStateDirs(pepLocal string) error {
+	for _, d := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"ca-priv", 0o700},
+		{"ca-pub", 0o755},
+		{"audit", 0o755},
+	} {
+		dir := filepath.Join(pepLocal, d.name)
+		if err := os.MkdirAll(dir, d.mode); err != nil {
+			return fmt.Errorf("create pep dir %s: %w", dir, err)
+		}
+		if err := chmodPEPDir(dir, d.mode); err != nil {
+			return fmt.Errorf("chmod pep dir %s: %w", dir, err)
+		}
+		_ = pepChown(dir, PEPUID, PEPGID)
+		if err := repairPEPDirContents(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
