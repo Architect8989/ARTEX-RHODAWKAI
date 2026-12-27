@@ -1,4 +1,4 @@
--- 0053_platform_validation.sql (Stage 3, PR16): the 5-gate non-AI validator's
+-- 0043_platform_validation.sql (Stage 3, PR16): the 5-gate non-AI validator's
 -- verdict column. When a finding runs through the platform validator
 -- (POST /api/exploration/findings/{id}/validate, or the auto-trigger after a
 -- finding reaches verification_status='verified'), the single JSON verdict

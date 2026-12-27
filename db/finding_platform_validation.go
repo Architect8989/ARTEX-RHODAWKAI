@@ -1,7 +1,7 @@
 package db
 
 // finding_platform_validation.go — the 5-gate non-AI validator's verdict
-// storage (Stage 3, PR16, migration 0053).
+// storage (Stage 3, PR16, migration 0043).
 //
 // The vendored validator (validation/rhodawk/tools/validate_core.py) prints a
 // single JSON verdict object; the server persists it verbatim into

@@ -1,6 +1,6 @@
 package db
 
-// scope_manifests_test.go — PR8 storage tests: migration 0051 applies cleanly,
+// scope_manifests_test.go — PR8 storage tests: migration 0041 applies cleanly,
 // the scope_manifests CRUD works, and the tasks scope-authority columns bind,
 // opt out and read back exactly as the HTTP layer recorded them.
 
@@ -12,7 +12,7 @@ import (
 )
 
 // TestScopeManifestsMigrationApplies opens a scratch database with the full
-// embedded migration set and verifies migration 0051 produced the
+// embedded migration set and verifies migration 0041 produced the
 // scope_manifests table (with its columns) plus the additive tasks columns.
 func TestScopeManifestsMigrationApplies(t *testing.T) {
 	dsn := scratchDSN(t, "scope_manifests")

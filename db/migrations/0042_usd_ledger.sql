@@ -1,4 +1,4 @@
--- 0052_usd_ledger.sql (Stage 2, PR10): the USD cost ledger and the per-task
+-- 0042_usd_ledger.sql (Stage 2, PR10): the USD cost ledger and the per-task
 -- hard-cost cap. Every metered LLM turn books one row (cost_usd = 0 with
 -- status='error' for failed calls — BUG-007: never book token cost on a failed
 -- completion), and the pre-turn hard breaker sums this ledger over a rolling

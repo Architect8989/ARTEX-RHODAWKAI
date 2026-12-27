@@ -609,7 +609,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS active_llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_chain_revision BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
--- Compiled scope manifests (Stage 2 PR8, migration 0051): the task scope
+-- Compiled scope manifests (Stage 2 PR8, migration 0041): the task scope
 -- authority. Kept in the idempotent base schema too, because taskCols reads
 -- these columns on every task query — including databases opened with a
 -- partial migration set in tests. Exactly one authority is active: a bound
@@ -1377,7 +1377,7 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence_rationale TEXT NOT NULL
 -- lessons still read status. Server whitelist, no CHECK (same as status).
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_state TEXT NOT NULL DEFAULT 'none';
 CREATE INDEX IF NOT EXISTS idx_findings_report_state ON findings (report_state, created_at DESC);
--- Platform validation verdict (Stage 3 PR16, migration 0053): the single JSON
+-- Platform validation verdict (Stage 3 PR16, migration 0043): the single JSON
 -- verdict object the 5-gate non-AI validator (validation/rhodawk) emitted for
 -- this finding, plus when it ran. NULL = never platform-validated. Report
 -- export with ARTEX_REQUIRE_PLATFORM_VALIDATION=true requires the verdict to

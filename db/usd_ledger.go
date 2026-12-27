@@ -11,7 +11,7 @@ package db
 // max_cost_usd or the PLATFORM_MAX_DAILY_COST_USD platform default before it
 // ever dispatches the next request.
 //
-// Strictly additive (migration 0052): a new table + its indexes and one
+// Strictly additive (migration 0042): a new table + its indexes and one
 // nullable tasks.max_cost_usd column; no existing table is mutated.
 
 import (

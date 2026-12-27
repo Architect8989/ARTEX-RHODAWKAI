@@ -5,7 +5,7 @@ package server
 // PR7 made compiled scope manifests verifiable; PR8 makes them AUTHORITATIVE:
 //
 //   - POST /api/scope/compile persists every verified manifest (scope_manifests,
-//     migration 0051) and returns its id;
+//     migration 0041) and returns its id;
 //   - POST /api/tasks and PATCH /api/tasks/{id} accept scope_manifest_id (bind
 //     the task to one manifest) or scope_opt_out + scope_opt_out_reason (record
 //     an explicit operator opt-out);

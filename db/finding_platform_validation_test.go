@@ -1,7 +1,7 @@
 package db
 
 // finding_platform_validation_test.go — the PR16 storage suite (live-PG: skips
-// cleanly without ARTEX_PG_DSN, runs green with it). Covers migration 0053
+// cleanly without ARTEX_PG_DSN, runs green with it). Covers migration 0043
 // applying cleanly, the verdict write/read round trip (including the
 // ErrFindingNotFound and never-validated paths), the report-ready truth table
 // (ALL THREE of validated status, scope_enforced, evidence_linked are
@@ -42,7 +42,7 @@ WHERE tablename='findings' AND indexname='idx_findings_platform_validated'`).Sca
 		t.Fatal(err)
 	}
 	if idx != 1 {
-		t.Fatal("idx_findings_platform_validated is missing after migration 0053")
+		t.Fatal("idx_findings_platform_validated is missing after migration 0043")
 	}
 	// A fresh finding row keeps both columns NULL (never platform-validated).
 	task, err := d.CreateTask("platform validation migration", "goal", nil, 0, 0)

@@ -9,7 +9,7 @@ package server
 //      python3 -m rhodawk.tools.validate_core --finding-json - --session-dir <session> [--scope-manifest <path>]
 //
 // ) over a finding, persists the single JSON verdict object into
-// findings.platform_validation (migration 0053) and returns it with the
+// findings.platform_validation (migration 0043) and returns it with the
 // computed report_ready flag. It owns the §2.5 security contract end to end,
 // mirroring PR7's scope_compile.go discipline:
 //

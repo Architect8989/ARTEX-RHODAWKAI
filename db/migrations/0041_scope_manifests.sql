@@ -1,4 +1,4 @@
--- 0051_scope_manifests.sql (Stage 2, PR8): compiled scope manifests become
+-- 0041_scope_manifests.sql (Stage 2, PR8): compiled scope manifests become
 -- the task scope authority. A manifest row is created by a successful
 -- POST /api/scope/compile (fail-closed Go hash verification) and can be bound
 -- to a task at create/patch time; PR9 then boots the per-task PEP from the
