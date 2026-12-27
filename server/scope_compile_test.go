@@ -31,8 +31,8 @@ import (
         "testing"
         "time"
 
-        "github.com/Autumn-27/artex/sandbox"
-        "github.com/Autumn-27/artex/server/perm"
+        "github.com/Rhodawk-AI/platform/sandbox"
+        "github.com/Rhodawk-AI/platform/server/perm"
 )
 
 // scopeCompilePepRoot returns the absolute path of the vendored pep module

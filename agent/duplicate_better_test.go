@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 // improvingRecorder is a recorder that can compare a duplicate with the finding.

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/landlock"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Rhodawk-AI/platform/landlock"
+	"github.com/Rhodawk-AI/platform/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
 

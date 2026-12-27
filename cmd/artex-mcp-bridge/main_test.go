@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Rhodawk-AI/platform/sandbox"
 )
 
 type fixtureTool struct {

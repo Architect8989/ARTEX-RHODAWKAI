@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Rhodawk-AI/platform/sandbox"
 )
 
 // TestSandboxWebFetchBlocksNonScopeIP verifies that in ARTEX_SANDBOX=required

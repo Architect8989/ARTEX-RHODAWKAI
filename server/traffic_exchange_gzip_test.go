@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/Rhodawk-AI/platform/traffic"
 )
 
 // The console's exchange view must show the text of a gzip response.

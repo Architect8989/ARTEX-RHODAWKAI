@@ -11,9 +11,9 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/guard"
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/guard"
+	"github.com/Rhodawk-AI/platform/intercept"
 )
 
 // Every agent kind hands its tool calls to the hooks it is given, on the context

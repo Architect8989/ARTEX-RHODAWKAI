@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/sourceintel"
+	"github.com/Rhodawk-AI/platform/sourceintel"
 )
 
 // Source exposure: how much of the application's own source the agents of a task

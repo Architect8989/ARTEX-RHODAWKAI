@@ -8,8 +8,8 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 // Tool RAG never hides a custom tool that the operator enabled and bound, and

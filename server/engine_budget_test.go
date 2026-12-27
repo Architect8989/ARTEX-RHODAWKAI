@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/artex/agent"
-	pgdb "github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Rhodawk-AI/platform/agent"
+	pgdb "github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/llmrec"
 )
 
 func clearBudgetEnv(t *testing.T) {

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sourceintel"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/sourceintel"
 )
 
 // What the source that the agents of a task read says about its live endpoints. A

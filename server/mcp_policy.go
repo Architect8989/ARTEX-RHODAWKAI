@@ -18,7 +18,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/Autumn-27/artex/mcp/policy"
+	"github.com/Rhodawk-AI/platform/mcp/policy"
 )
 
 // mcpPolicy handles GET /api/mcp/policy: the rhodawk-mcp policy contract

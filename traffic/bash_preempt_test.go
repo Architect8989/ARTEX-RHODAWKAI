@@ -12,8 +12,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/egress"
-	"github.com/Autumn-27/artex/traffic/rewrite"
+	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Rhodawk-AI/platform/traffic/rewrite"
 )
 
 func bashSample(taskID, callToken, id string, status int, body string, duration int64) BashLoopSample {

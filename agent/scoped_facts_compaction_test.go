@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 func appendWireActivityForTest(t *testing.T, ts *db.ExplorationStore, tool, input, result string, isError bool) {

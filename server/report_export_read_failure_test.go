@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	pgdb "github.com/Autumn-27/artex/db"
+	pgdb "github.com/Rhodawk-AI/platform/db"
 )
 
 var errReportReadUnavailable = errors.New("report read unavailable")

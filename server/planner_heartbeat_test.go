@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/artex/agent"
+	"github.com/Rhodawk-AI/platform/agent"
 )
 
 // time.Ticker keeps one tick for a slow receiver and delivers it at once, so

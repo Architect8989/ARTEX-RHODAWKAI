@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 const guessedFakeBody = `{"status":"ok","backup":"2024-11-02","items":["users.sql","orders.sql"],"next":null}`

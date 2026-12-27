@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 // What one agent hands to the next has to say whether it is proven. A hypothesis

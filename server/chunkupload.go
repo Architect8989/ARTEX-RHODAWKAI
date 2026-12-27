@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/Rhodawk-AI/platform/agent"
 )
 
 const (

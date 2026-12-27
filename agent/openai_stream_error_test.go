@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/llmpolicy"
+	"github.com/Rhodawk-AI/platform/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 

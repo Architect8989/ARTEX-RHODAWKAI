@@ -1,6 +1,6 @@
 package notify
 
-import "github.com/Autumn-27/artex/sourceintel"
+import "github.com/Rhodawk-AI/platform/sourceintel"
 
 // Sanitize returns a copy of m whose free text carries no credential.
 //

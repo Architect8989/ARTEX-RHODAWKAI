@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/landlock"
+	"github.com/Rhodawk-AI/platform/landlock"
 )
 
 // Pinned environment variables, defaults, limits, and labels from CONTRACT.md.

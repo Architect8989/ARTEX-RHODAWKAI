@@ -10,7 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/Autumn-27/artex/internal/clihelp"
+	"github.com/Rhodawk-AI/platform/internal/clihelp"
 	"io"
 	"log"
 	"log/slog"
@@ -25,14 +25,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/config"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/egress"
-	"github.com/Autumn-27/artex/internal/vedascatalog"
-	"github.com/Autumn-27/artex/sandbox"
-	"github.com/Autumn-27/artex/server"
-	"github.com/Autumn-27/artex/telemetry"
+	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Rhodawk-AI/platform/config"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Rhodawk-AI/platform/internal/vedascatalog"
+	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Rhodawk-AI/platform/server"
+	"github.com/Rhodawk-AI/platform/telemetry"
 )
 
 // configSnapshot is the single startup log line describing the effective

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/testnet"
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Rhodawk-AI/platform/internal/testnet"
+	"github.com/Rhodawk-AI/platform/traffic"
 )
 
 // The engine gives its agents what the recording proxy saw: a sweep of an intent

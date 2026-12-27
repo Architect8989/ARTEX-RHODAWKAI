@@ -30,8 +30,8 @@ import (
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
-	"github.com/Autumn-27/artex/llmpolicy"
-	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Rhodawk-AI/platform/llmpolicy"
+	"github.com/Rhodawk-AI/platform/llmrec"
 )
 
 // Config describes the LLM backend resolved from the environment.

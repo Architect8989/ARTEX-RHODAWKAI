@@ -19,9 +19,9 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/governance/budget"
-	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/governance/budget"
+	"github.com/Rhodawk-AI/platform/server/perm"
 )
 
 // ---- non-PG: route registration + pure validation ----

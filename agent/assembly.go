@@ -8,7 +8,7 @@ import (
 	"runtime/debug"
 	"sync"
 
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/Rhodawk-AI/platform/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 

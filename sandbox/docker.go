@@ -27,7 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/landlock"
+	"github.com/Rhodawk-AI/platform/landlock"
 )
 
 // DockerConfig configures the DockerBackend for artex-runner.

@@ -22,11 +22,11 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/guard"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/guard"
+	"github.com/Rhodawk-AI/platform/llmrec"
+	"github.com/Rhodawk-AI/platform/traffic"
 )
 
 // banDB answers the few statements the ban code runs, so that its tests need no

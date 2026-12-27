@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/hook"
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/Rhodawk-AI/platform/intercept"
 )
 
 func TestGuardPrePostHooksRefreshStatefulLeaseHeartbeat(t *testing.T) {

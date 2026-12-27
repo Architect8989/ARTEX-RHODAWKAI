@@ -19,9 +19,9 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/landlock"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Rhodawk-AI/platform/landlock"
+	"github.com/Rhodawk-AI/platform/sandbox"
 )
 
 // SandboxRunner is the minimal execution interface the agent package needs from

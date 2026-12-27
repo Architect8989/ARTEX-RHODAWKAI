@@ -22,7 +22,7 @@ import (
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	"golang.org/x/net/publicsuffix"
 
-	"github.com/Autumn-27/artex/egress"
+	"github.com/Rhodawk-AI/platform/egress"
 )
 
 // The login guard keeps the agents from locking an account the operator gave a

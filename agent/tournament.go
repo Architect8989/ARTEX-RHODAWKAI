@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 // The agents' side of a tournament (db.OriginTournament): what each branch is told, what

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/sandbox"
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Rhodawk-AI/platform/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 

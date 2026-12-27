@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/traffic/rewrite"
+	"github.com/Rhodawk-AI/platform/traffic/rewrite"
 )
 
 // releasingConn ends a pin when the pinned connection closes, as the sandbox

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/Rhodawk-AI/platform/traffic"
 )
 
 // PassiveSignalSummary is one compact, zero-LLM vulnerability lead derived

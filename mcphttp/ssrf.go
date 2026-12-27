@@ -3,7 +3,7 @@ package mcphttp
 import (
 	"crypto/tls"
 	"fmt"
-	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Rhodawk-AI/platform/internal/managementnet"
 	"net"
 	"net/http"
 	"net/netip"

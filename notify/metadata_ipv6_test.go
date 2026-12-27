@@ -4,7 +4,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Rhodawk-AI/platform/internal/managementnet"
 )
 
 // TestMetadataIPv6RefusedAtDialTime checks the enforcement point every delivery

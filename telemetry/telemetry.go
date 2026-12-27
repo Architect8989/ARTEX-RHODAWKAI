@@ -21,7 +21,7 @@ import (
 )
 
 // instrumentationName is the tracer name every ARTEX span is created under.
-const instrumentationName = "github.com/Autumn-27/artex"
+const instrumentationName = "github.com/Rhodawk-AI/platform"
 
 // defaultAttributeValueLengthLimit caps attribute values unless the operator
 // sets a valid OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT, so a captured tool output or

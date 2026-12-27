@@ -11,8 +11,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Autumn-27/artex/mcp/policy"
-	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Rhodawk-AI/platform/mcp/policy"
+	"github.com/Rhodawk-AI/platform/server/perm"
 )
 
 func TestMCPPolicyRouteRegisteredAuthenticated(t *testing.T) {
