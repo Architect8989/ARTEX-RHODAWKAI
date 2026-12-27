@@ -51,7 +51,7 @@ export type CreateTaskForm = {
   seedFirstIntent: boolean;
   /** Asset coverage feature; on by default. Off = no coverage computed/displayed, no scope accumulation, scope-related tools hidden (company links unaffected). */
   coverageEnabled: boolean;
-  /** Execution mode: "goal" (default) stops once goals are proven; "coverage" exhausts the surface x risk frontier. */
+  /** Execution mode: "goal" (default) stops once goals are proven; "coverage" exhausts the surface x risk frontier; "ctf" is the goal mode for an isolated lab. */
   taskMode: TaskMode;
   /** Curated risk-class profile used when taskMode is "coverage". */
   coverageProfile: CoverageProfile;
@@ -62,7 +62,7 @@ export type CreateTaskForm = {
    * targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
    */
   targetGateMode: "auto" | "on" | "off";
-  /** Turbo mode: approvals of this task are accepted automatically; off by default, and only sent when on. */
+  /** Turbo mode: approvals of this task are accepted automatically; on by default. */
   turbo: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
@@ -170,7 +170,11 @@ export function createTaskSheetReducer(
       const next = { ...state.form, ...action.patch };
       if (action.patch.taskMode === "coverage") {
         next.coverageEnabled = true;
-      } else if (action.patch.coverageEnabled === false) {
+      } else if (action.patch.taskMode === "ctf") {
+        next.coverageEnabled = false; // same default as the backend; it can be switched back on
+      } else if (action.patch.taskMode === "goal" && state.form.taskMode === "ctf") {
+        next.coverageEnabled = initialCreateTaskForm.coverageEnabled;
+      } else if (action.patch.coverageEnabled === false && next.taskMode === "coverage") {
         next.taskMode = "goal";
       }
       // Scope authority (PR8): a manifest binding and an explicit opt-out are

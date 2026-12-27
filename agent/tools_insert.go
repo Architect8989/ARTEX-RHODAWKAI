@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
 
-	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/enrich"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // assetInterceptCandidates extracts the domain/IP/URL candidate strings of an
@@ -147,6 +149,24 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, item assetInputItem) {
 	if t.enrich == nil || id <= 0 {
 		return
+	}
+	ctx = enrich.WithTaskID(ctx, t.taskID)
+	ip := strings.TrimSpace(item.ServiceIP)
+	if ip == "" {
+		ip = strings.TrimSpace(item.IP)
+	}
+	if ip == "" {
+		if u, err := url.Parse(strings.TrimSpace(item.URL)); err == nil {
+			if h := u.Hostname(); net.ParseIP(h) != nil {
+				ip = h
+			}
+		}
+	}
+	ctx = enrich.WithAttributionIP(ctx, ip)
+	if t.as != nil {
+		if cid, err := t.as.AssetCompanyID(ctx, id); err == nil && cid != nil {
+			ctx = enrich.WithOriginCompany(ctx, cid)
+		}
 	}
 	switch typ {
 	case "root_domain", "subdomain":
@@ -353,6 +373,13 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						if svcIP == "" {
 							svcIP = item.IP
 						}
+						if svcIP == "" {
+							if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+								if h := strings.TrimSpace(u.Hostname()); net.ParseIP(h) != nil {
+									svcIP = h
+								}
+							}
+						}
 						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 							URL:           item.URL,
 							Technologies:  item.Technologies,
@@ -376,11 +403,19 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					}
 
 				case "endpoint":
+					epIP := strings.TrimSpace(item.ServiceIP)
+					if epIP == "" {
+						if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+							if h := strings.TrimSpace(u.Hostname()); net.ParseIP(h) != nil {
+								epIP = h
+							}
+						}
+					}
 					id, err = t.as.UpsertEndpoint(db.UpsertEndpointReq{
 						URL:    item.URL,
 						Method: item.Method,
 						Params: item.Params,
-						IP:     item.ServiceIP,
+						IP:     epIP,
 						TaskID: taskID,
 					})
 
@@ -394,7 +429,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					continue
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})
-				t.writes.Assets++
+				t.countWrite(&t.writes.Assets)
 				t.anchorOwner(id)
 				// Auto-completion is triggered only for an asset that was actually
 				// written: a gated or failed item must not be resolved or probed.
@@ -436,17 +471,24 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					}
 				}
 			}
+			var frontierSeedErr string
 			if len(frontierAssetIDs) > 0 {
-				_, _, _ = t.as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs)
+				if _, _, seedErr := t.as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs); seedErr != nil {
+					frontierSeedErr = seedErr.Error()
+				}
 			}
 
 			if len(results) > 0 && t.notify != nil {
 				t.notify()
 			}
-			return jsonResult(map[string]any{
+			resp := map[string]any{
 				"results": results,
 				"errors":  errs,
-			})
+			}
+			if frontierSeedErr != "" {
+				resp["frontier_seed_error"] = frontierSeedErr
+			}
+			return jsonResult(resp)
 		},
 	)
 }
@@ -733,7 +775,7 @@ func splitLines(s string) []string {
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.getIntentContext(),
+		t.networkAccess(), t.pathAccess(), t.getIntentContext(),
 		// list_findings stays: check the task's confirmed findings before reporting, to
 		// avoid reporting the same finding twice.
 		t.listFindings(),
@@ -752,6 +794,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Android APK static surface JSON: app asset, scoped hosts, intel facts
 		// and declared-app frontier candidates.
 		t.ingestAndroidSurface(),
+		// Grey-box web source surface JSON/dir: scoped target_host check, framed
+		// source_surface fact, and canonical coverage frontier candidates.
+		t.ingestSourceSurface(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
@@ -759,6 +804,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// report "not configured" instead of failing when the service is absent.
 		t.ghidraStatus(), t.ghidraAnalyze(), t.ghidraJob(), t.ghidraFunctions(),
 		t.ghidraDecompile(), t.ghidraStrings(), t.ghidraAttackSurface(),
+		t.ghidraSummary(), t.ghidraImports(), t.ghidraXrefs(), t.ghidraJobs(), t.ghidraCancel(),
 		// Cross-work review: a worker can also reuse other works' observations to avoid
 		// duplicate work.
 		// search_all_worker_traces: no need to know an intent_id first — fish out matching
@@ -772,10 +818,13 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
+		t.cveLookup(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		// py_exec: a Python interpreter that keeps its state between calls (py_exec.go).
+		t.pyExec(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):
@@ -786,7 +835,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 // MainAgentTools returns the human-interface tool set.
 func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
+		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
 		// steer_work: the human can inject a course-correction instruction into a running
@@ -816,7 +865,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 // The coverage-only tools are excluded: every instance here is task-less by
 // construction, so record_coverage/list_untested_assets can only answer
 // "requires a task context". Registering them would re-inject the tool into a
-// run whose own ToolSet deliberately dropped it (coverage_enabled=false).
+// run whose own ToolSet deliberately dropped it (coverage_enabled=false). The
+// ghidra_* tools stay out for the same reason while no sidecar is configured.
 func (t *ToolSet) AllDomainTools() []actool.CoreTool {
 	seen := map[string]bool{}
 	var out []actool.CoreTool
@@ -830,5 +880,5 @@ func (t *ToolSet) AllDomainTools() []actool.CoreTool {
 			out = append(out, tool)
 		}
 	}
-	return out
+	return t.DropUnconfiguredGhidraTools(out)
 }

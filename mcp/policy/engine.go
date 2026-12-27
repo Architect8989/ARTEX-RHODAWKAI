@@ -50,7 +50,7 @@ const (
 
 // PolicyVersion is the version of the policy contract served by
 // ContractFor (GET /api/mcp/policy) and rhodawk_mcp_policy_status.
-const PolicyVersion = "1.0.0"
+const PolicyVersion = "1.1.0"
 
 // ReadOnlyTools are the tools that execute without any gate. Sorted.
 var ReadOnlyTools = []string{
@@ -60,6 +60,9 @@ var ReadOnlyTools = []string{
 	"artex_get_task_frontier",
 	"artex_get_task_report",
 	"artex_health",
+	"artex_list_active_retests",
+	"artex_list_companies",
+	"artex_list_finding_retests",
 	"artex_list_findings",
 	"artex_list_tasks",
 	"rhodawk_get_task_budget",
@@ -78,6 +81,7 @@ var ScopeCompileTools = []string{
 // ActiveTools mutate platform state: scope gate, then approval gate. Sorted.
 var ActiveTools = []string{
 	"artex_create_task",
+	"artex_set_finding_status",
 	"artex_start_finding_retest",
 	"rhodawk_run_verify",
 	"rhodawk_validate_finding",
@@ -169,6 +173,11 @@ func (e *Engine) Evaluate(tool string, args map[string]any) Decision {
 // dispatch anything to the backend.
 func evaluateScope(tool string, args map[string]any) (Decision, bool) {
 	switch tool {
+	case "artex_set_finding_status":
+		// Triage of an existing finding: no scope manifest applies (the
+		// finding is already in the platform); the approval gate below is
+		// the governance seam.
+		return Decision{}, false
 	case "artex_create_task":
 		// A task must be born under scope authority: either bound to a
 		// compiled manifest, or an explicit, reasoned opt-out.
@@ -260,6 +269,13 @@ func ContractFor(version string) Contract {
 			ScopeRequired:    true,
 			ApprovalRequired: true,
 			Notes:            "requires scope_manifest_id, or scope_opt_out=true with a non-empty scope_opt_out_reason, plus approve:true",
+		},
+		{
+			Tool:             "artex_set_finding_status",
+			Category:         string(CategoryActive),
+			ScopeRequired:    false,
+			ApprovalRequired: true,
+			Notes:            "triage of an existing standalone finding; no scope manifest applies, approve:true required",
 		},
 		{
 			Tool:             "artex_start_finding_retest",

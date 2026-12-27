@@ -63,7 +63,7 @@ func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
 				return nil, errors.New("MCP profile contains control characters")
 			}
 		}
-		if err := ValidateEnv(p.Env); err != nil {
+		if err := ValidateProfileEnv(p.Env); err != nil {
 			return nil, fmt.Errorf("MCP profile %s: %w", name, err)
 		}
 	}
@@ -87,6 +87,9 @@ type MCPRequest struct {
 	// would silently re-stage a legacy recompiled one over it.
 	ScopeManifestBytes  []byte `json:"scope_manifest_bytes,omitempty"`
 	ScopeManifestSHA256 string `json:"scope_manifest_sha256,omitempty"`
+	// Capture carries the recording proxy CA/token while traffic capture is on,
+	// matching ExecRequest, so a task's MCP browser trusts the MITM CA.
+	Capture *ExecCapture `json:"capture,omitempty"`
 }
 
 type MCPTool struct {
@@ -125,13 +128,12 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules,
-		ScopeManifestBytes: req.ScopeManifestBytes, ScopeManifestSHA256: req.ScopeManifestSHA256}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, ScopeManifestBytes: req.ScopeManifestBytes, ScopeManifestSHA256: req.ScopeManifestSHA256, Capture: req.Capture}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
 	}
-	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.Capture = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules, scope.Capture
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {
 		writeRunnerErr(w, 400, "task-scoped stdio MCP requires the Docker backend")

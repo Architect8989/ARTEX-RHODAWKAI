@@ -37,7 +37,7 @@ type ScopeManifest struct {
 }
 
 // newScopeManifestID returns a random 128-bit hex id (UUID-grade uniqueness
-// without a UUID dependency; TEXT primary key per migration 0041).
+// without a UUID dependency; TEXT primary key per migration 0051).
 func newScopeManifestID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -140,14 +141,41 @@ func envInt(k string) int {
 	return n
 }
 
+// logLandlockState reports the configured mode and runner ABI at startup.
+// Workers may use a different kernel or runtime. Only the worker's wrapper
+// can confirm whether the complete policy was applied.
+func logLandlockState(mode string) {
+	abi := landlock.ABI()
+	log.Printf("[runner] %s=%s configured for worker commands; this runner host reports Landlock ABI %d", sandbox.EnvLandlockMode, mode, abi)
+	if abi >= 1 || mode == sandbox.LandlockOff {
+		return
+	}
+	if mode == sandbox.LandlockRequired {
+		log.Printf("[runner] required mode refuses to run a command it cannot confine (exit 126); whether that happens depends on each worker's own kernel or runtime")
+		return
+	}
+	log.Printf("[runner] with ABI 0 on this host, a worker that cannot enforce the policy runs the command unconfined and warns on stderr; set %s=required to fail closed instead", sandbox.EnvLandlockMode)
+}
+
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
+	landlockMode, err := sandbox.ParseLandlockMode(os.Getenv(sandbox.EnvLandlockMode))
+	if err != nil {
+		return nil, err
+	}
+	logLandlockState(landlockMode)
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
 	keysRoot := envOr(sandbox.EnvKeysRoot, sandbox.DefaultKeysRoot)
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
 	proxyImage := envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage)
+	upstreamProxy := strings.TrimSpace(os.Getenv(sandbox.EnvEgressUpstreamProxy))
+	if upstreamProxy != "" {
+		if _, err := sandbox.ParseUpstreamProxy(upstreamProxy); err != nil {
+			return nil, err
+		}
+	}
 
 	switch kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker)); kind {
 	case sandbox.BackendDocker:
@@ -184,7 +212,9 @@ func buildBackend() (sandbox.Backend, error) {
 			log.Printf("[runner] per-task PEP mode enabled: image=%s (each task gets artex-pep-<task>; its egress proxy chains through the PEP)", pepImage)
 		}
 		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
+		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t upstream_proxy=%t", sock, len(adbEndpoints), adbSerial != "", upstreamProxy != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+			Landlock:          landlockMode,
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
 			WorkerImage:       workerImage,
@@ -207,14 +237,20 @@ func buildBackend() (sandbox.Backend, error) {
 			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
 			ADBAllowEndpoints: adbEndpoints,
 			ADBSerial:         adbSerial,
+
+			EgressUpstreamProxy: upstreamProxy,
 		}), nil
 	case sandbox.BackendKubernetes:
+		if upstreamProxy != "" {
+			return nil, fmt.Errorf("%s is not supported by the Kubernetes backend: refusing to start, because task pods would connect to targets directly", sandbox.EnvEgressUpstreamProxy)
+		}
 		cfg, err := sandbox.KubeConfigFromEnv()
 		if err != nil {
 			return nil, err
 		}
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
+		cfg.Landlock = landlockMode
 		b, err := sandbox.NewKubernetesBackend(cfg)
 		if err != nil {
 			return nil, err
@@ -254,6 +290,9 @@ func main() {
 	defer stop()
 
 	if n, err := backend.Recover(ctx); err != nil {
+		if strings.TrimSpace(os.Getenv(sandbox.EnvEgressUpstreamProxy)) != "" {
+			log.Fatalf("[runner] startup container recovery failed: %v; refusing to start with %s, because an old egress proxy could still connect to targets directly", err, sandbox.EnvEgressUpstreamProxy)
+		}
 		log.Printf("[runner] startup container recovery warning: %v", err)
 	} else {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)

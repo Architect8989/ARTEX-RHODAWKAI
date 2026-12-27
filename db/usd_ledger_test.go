@@ -1,7 +1,7 @@
 package db
 
 // usd_ledger_test.go — the PR10 storage suite (live-PG: skips cleanly without
-// ARTEX_PG_DSN, runs green with it). Covers migration 0042 applying cleanly,
+// ARTEX_PG_DSN, runs green with it). Covers migration 0052 applying cleanly,
 // the ledger insert + rolling 24-hour window, the per-day summary, and the
 // tasks.max_cost_usd create/get/patch wiring.
 
@@ -46,7 +46,7 @@ WHERE table_name='tasks' AND column_name='max_cost_usd'`).Scan(&cols); err != ni
 		t.Fatal(err)
 	}
 	if cols != 1 {
-		t.Fatal("tasks.max_cost_usd is missing after migration 0042")
+		t.Fatal("tasks.max_cost_usd is missing after migration 0052")
 	}
 }
 
