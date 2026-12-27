@@ -37,7 +37,7 @@ func TestTargetApprovalAllowEgressMatchesRunner(t *testing.T) {
 		t.Fatalf("response granted %v includes a host the operator did not approve", granted)
 	}
 
-	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
+	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID, "")
 	if !scopeHas(info.ScopeDomains, "=app.example.com") {
 		t.Fatalf("runner domains = %v, want =app.example.com", info.ScopeDomains)
 	}
@@ -75,7 +75,7 @@ func TestTargetApprovalWithoutFlagLeavesEgressEmpty(t *testing.T) {
 	if _, ok := body["egress_granted"]; ok {
 		t.Fatalf("plain approval returned egress_granted: %v", body["egress_granted"])
 	}
-	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
+	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID, "")
 	if len(info.ScopeDomains) != 0 || len(info.ScopeCIDRs) != 0 {
 		t.Fatalf("runner scope = domains %v cidrs %v, want empty", info.ScopeDomains, info.ScopeCIDRs)
 	}
@@ -96,7 +96,7 @@ func TestTargetApprovalDenyDoesNotGrantEgress(t *testing.T) {
 	if _, ok := body["egress_granted"]; ok {
 		t.Fatalf("denial returned egress_granted: %v", body["egress_granted"])
 	}
-	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
+	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID, "")
 	if len(info.ScopeDomains) != 0 || len(info.ScopeCIDRs) != 0 {
 		t.Fatalf("runner scope = domains %v cidrs %v, want empty", info.ScopeDomains, info.ScopeCIDRs)
 	}
@@ -121,7 +121,7 @@ func TestAllowEgressOnNonTargetWritesNothing(t *testing.T) {
 	if granted := stringList(t, body["egress_granted"]); len(granted) != 0 {
 		t.Fatalf("non-target grant = %v", granted)
 	}
-	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
+	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID, "")
 	if len(info.ScopeDomains) != 0 || len(info.ScopeCIDRs) != 0 {
 		t.Fatalf("runner scope = domains %v cidrs %v, want empty", info.ScopeDomains, info.ScopeCIDRs)
 	}

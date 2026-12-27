@@ -70,7 +70,7 @@ func TestTaskPathScopeRevocationDuringDispatch(t *testing.T) {
 	run := &stubSandboxClient{}
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: run})
 	id := strconv.FormatInt(task.ID, 10)
-	ctx := agent.WithSandboxRunInfo(t.Context(), taskSandboxRunInfo(m.pg, m.dir, id))
+	ctx := agent.WithSandboxRunInfo(t.Context(), taskSandboxRunInfo(m.pg, m.dir, id, ""))
 	first, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s := &Server{m: &Manager{tasks: map[string]*Task{id: {ID: id}}, assets: store}}

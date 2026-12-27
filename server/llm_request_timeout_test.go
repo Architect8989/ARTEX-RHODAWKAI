@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/llmpool"
-	"github.com/Autumn-27/norma/llm"
 )
 
 func TestConnectionConfirmsProfileTimeout(t *testing.T) {
@@ -137,7 +137,7 @@ func TestProfileSaveReportsReloadFailure(t *testing.T) {
 	if r["request_timeout_seconds"] != float64(600) || r["active_profile_reload"] != "failed" {
 		t.Fatalf("expected save with failed reload, got %v", r)
 	}
-	if cfg, ok := s.currentLLMConfig(); !ok || cfg.RequestTimeout != -time.Second {
+	if cfg, ok, _ := s.currentLLMConfig(); !ok || cfg.RequestTimeout != -time.Second {
 		t.Fatal("a failed reload must preserve the running configuration")
 	}
 	if stored, err := m.pg.ProfileByID(id); err != nil || stored == nil || stored.RequestTimeoutSeconds != 600 {
@@ -155,7 +155,7 @@ func TestProfileSaveReportsReloadFailure(t *testing.T) {
 	if got := retry(); got != "applied" {
 		t.Fatalf("retry: %v", got)
 	}
-	if cfg, ok := s.currentLLMConfig(); !ok || cfg.RequestTimeout != 90*time.Second {
+	if cfg, ok, _ := s.currentLLMConfig(); !ok || cfg.RequestTimeout != 90*time.Second {
 		t.Fatal("retry must reload the latest persisted value")
 	}
 	// An external update does not invalidate this server's warm caches.
@@ -479,13 +479,13 @@ func TestProfileReloadRejectsIncompleteSnapshot(t *testing.T) {
 	}
 	reject := func(change func()) {
 		t.Helper()
-		_, _, err := s.reloadLLM(func() (agent.Config, bool) {
-			cfg, ok := s.loadLLMConfig()
+		_, _, err := s.reloadLLM(func() (agent.Config, bool, error) {
+			cfg, ok, lerr := s.loadLLMConfig()
 			if !ok {
 				t.Fatal("expected an active profile before the change")
 			}
 			change()
-			return cfg, true
+			return cfg, true, lerr
 		})
 		if err == nil {
 			t.Error("accepted an incomplete profile snapshot")
@@ -540,22 +540,22 @@ func TestGlobalProfileReloadKeepsNewerTimeout(t *testing.T) {
 	// the second reload can finish first and the older settings win.
 	done := make(chan struct{})
 	var secondErr error
-	_, _, firstErr := s.reloadLLM(func() (agent.Config, bool) {
+	_, _, firstErr := s.reloadLLM(func() (agent.Config, bool, error) {
 		go func() {
 			defer close(done)
-			_, _, secondErr = s.reloadLLM(func() (agent.Config, bool) { return newer, true })
+			_, _, secondErr = s.reloadLLM(func() (agent.Config, bool, error) { return newer, true, nil })
 		}()
 		select {
 		case <-done:
 		case <-time.After(200 * time.Millisecond):
 		}
-		return old, true
+		return old, true, nil
 	})
 	<-done
 	if firstErr != nil || secondErr != nil {
 		t.Fatalf("reload errors: %v, %v", firstErr, secondErr)
 	}
-	if cfg, ok := s.currentLLMConfig(); !ok || cfg.RequestTimeout != 90*time.Second {
+	if cfg, ok, _ := s.currentLLMConfig(); !ok || cfg.RequestTimeout != 90*time.Second {
 		t.Fatalf("global timeout = %s, want 90s", cfg.RequestTimeout)
 	}
 }

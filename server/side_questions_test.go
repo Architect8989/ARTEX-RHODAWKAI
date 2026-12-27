@@ -411,7 +411,7 @@ func TestSideCheckpointPersistsBeforeAdmissionAndRestart(t *testing.T) {
 	if err != nil || restored == nil {
 		t.Fatal("restart missing snapshot")
 	}
-	if _, err = restarted.sideProvider(restored.Model); err != nil {
+	if _, _, err = restarted.sideProvider(restored.Model); err != nil {
 		t.Fatal(err)
 	}
 	if req, err := sidequestion.CloneRequest(restored.Request); err != nil || llm.MessagesForAPI(req.Messages)[0].Text() != "live checkpoint" {
@@ -439,19 +439,19 @@ func TestSideRejectsDeletedOrChangedCachedProfile(t *testing.T) {
 	}
 	f.s.provByProfile = map[int64]*provEntry{id: {prov: f.provider, cfg: cfg}}
 	model := sideModel(cfg, id, p.Name)
-	if _, err = f.s.sideProvider(model); err != nil {
+	if _, _, err = f.s.sideProvider(model); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = f.m.pg.Exec(`UPDATE llm_profiles SET model='changed' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.s.sideProvider(model); err == nil {
+	if _, _, err = f.s.sideProvider(model); err == nil {
 		t.Fatal("cached profile bypassed model identity check")
 	}
 	if err = f.m.pg.DeleteProfile(id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.s.sideProvider(model); err == nil {
+	if _, _, err = f.s.sideProvider(model); err == nil {
 		t.Fatal("deleted profile remained usable from cache")
 	}
 }
