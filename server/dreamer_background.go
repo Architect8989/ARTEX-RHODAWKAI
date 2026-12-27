@@ -17,11 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/chatbridge"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/llmpolicy"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // A single process-wide worker bounds optional work independently of task
@@ -481,11 +481,15 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	}
 	provider := override
 	if provider == nil {
-		provider, err = s.guardModelConfig(cfg).NewProvider()
-		if err != nil {
+		inner, buildErr := s.guardModelConfig(cfg).NewProvider()
+		if buildErr != nil {
 			code = "model_unavailable"
 			return
 		}
+		// fix(governance): the dreamer is a task-scoped LLM caller — its turns
+		// must clear the same pre-turn USD hard breaker as every planner/worker
+		// turn (usdGateWrap -> budget.WrapProvider).
+		provider = s.usdGateWrap(t.ID, profile.ID, cfg, inner)
 	}
 	if ctx.Err() != nil || !valid() {
 		return
@@ -504,6 +508,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		fallbackCfg.MaxTokens = cfg.MaxTokens
 		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
 		if buildErr == nil {
+			fallbackProvider = s.usdGateWrap(t.ID, profile.ID, fallbackCfg, fallbackProvider)
 			var retryUsed llm.Usage
 			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
 			result, retryUsed, err = (agent.Dreamer{

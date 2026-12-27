@@ -186,7 +186,7 @@ func (s *Server) cancelWorkerSide(taskID string, expID, iid int64) {
 	s.cancelSideWhere(func(parent sidequestion.Parent) bool { return parent == p })
 }
 
-func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
+func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, agent.Config, error) {
 	var p llm.Provider
 	var cfg agent.Config
 	var ok bool
@@ -194,7 +194,7 @@ func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
 		// Validate the persisted reference even if a previous provider is cached.
 		current, exists := s.loadProfileConfig(model.ProfileID)
 		if !exists || sideModel(current, model.ProfileID, model.Name).Identity != model.Identity {
-			return nil, errors.New("the model profile was deleted or changed; run the main Agent first to refresh the context")
+			return nil, agent.Config{}, errors.New("the model profile was deleted or changed; run the main Agent first to refresh the context")
 		}
 		p, cfg, ok = s.providerForProfile(model.ProfileID)
 	} else {
@@ -203,9 +203,9 @@ func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
 		s.cfgMu.Unlock()
 	}
 	if !ok || p == nil || sideModel(cfg, model.ProfileID, model.Name).Identity != model.Identity {
-		return nil, errors.New("the model profile was deleted or changed; run the main Agent first to refresh the context")
+		return nil, agent.Config{}, errors.New("the model profile was deleted or changed; run the main Agent first to refresh the context")
 	}
-	return p, nil
+	return p, cfg, nil
 }
 
 func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string) (sidequestion.Parent, bool) {
@@ -329,7 +329,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		}
 		var meta any
 		if snap != nil {
-			_, modelErr := s.sideProvider(snap.Model)
+			_, _, modelErr := s.sideProvider(snap.Model)
 			reason := ""
 			if modelErr != nil {
 				reason = modelErr.Error()
@@ -374,7 +374,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		writeErr(w, 409, "no context snapshot yet; run the main Agent first")
 		return
 	}
-	provider, err := s.sideProvider(snap.Model)
+	provider, providerCfg, err := s.sideProvider(snap.Model)
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
@@ -414,12 +414,19 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		s.side.mu.Lock()
 		s.side.runs[e.ID] = sideRun{key: key, parent: p, cancel: cancel, done: make(chan struct{})}
 		s.side.mu.Unlock()
-		go s.runSide(ctx, cancel, *e, p, provider, *snap, agentQuestion)
+		go s.runSide(ctx, cancel, *e, p, provider, providerCfg, *snap, agentQuestion)
 	}
 	writeJSON(w, 202, e)
 }
 
-func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sidequestion.Exchange, parent sidequestion.Parent, provider llm.Provider, snapshot sidequestion.Snapshot, agentQuestion string) {
+func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sidequestion.Exchange, parent sidequestion.Parent, provider llm.Provider, providerCfg agent.Config, snapshot sidequestion.Snapshot, agentQuestion string) {
+	// fix(governance): a side question is a task-scoped LLM turn when it hangs
+	// off a task's exploration — its turns must clear the same pre-turn USD
+	// hard breaker as the task's own planner/worker turns.
+	if parent.TaskID > 0 {
+		provider = s.usdGateWrap(strconv.FormatInt(parent.TaskID, 10), snapshot.Model.ProfileID, providerCfg, provider)
+	}
+
 	defer cancel()
 	defer func() {
 		s.side.mu.Lock()
