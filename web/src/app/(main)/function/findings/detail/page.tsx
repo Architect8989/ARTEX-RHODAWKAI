@@ -363,8 +363,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
 
       <TabsContent value="overview" className="wrap-anywhere min-w-0 space-y-4">
         <FindingSummary finding={finding} />
-        <PlatformValidationCard finding={finding} onChanged={setFinding} />
-        <FindingEvidence finding={finding} />
+        <PlatformValidationCard finding={finding} onChanged={load} />
         <FindingEvidenceView finding={finding} />
         <FindingTrafficPanel
           findingId={id}

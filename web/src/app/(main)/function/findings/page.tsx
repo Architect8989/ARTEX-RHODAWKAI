@@ -447,6 +447,7 @@ export default function FindingsPage() {
     onSuccess: () => {
       dispatch({ type: "exportDialogChanged", patch: { open: false } });
       toast.success(t("Export download started"));
+    },
     onError: (e) => {
       if (e instanceof ApiError && e.code === "REPORT_NOT_READY") {
         setReportGateNotice(e.message);
