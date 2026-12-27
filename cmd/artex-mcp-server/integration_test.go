@@ -616,10 +616,13 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 
 	// 2. Default artex_create_task with company_ids (turbo omitted) -> turbo=false, target_gate=true.
 	defaultResp := createTaskViaMCP(t, mcpSrv, pg, map[string]any{
-		"name":        "mcp-default-" + sfx,
-		"description": "MCP default turbo=false test",
-		"goal":        goal,
-		"company_ids": []int64{companyID},
+		"name":                 "mcp-default-" + sfx,
+		"description":          "MCP default turbo=false test",
+		"goal":                 goal,
+		"company_ids":          []int64{companyID},
+		"scope_opt_out":        true,
+		"scope_opt_out_reason": "MCP integration lab target; no compiled manifest in this fixture",
+		"approve":              true,
 	})
 	if defaultResp.Turbo {
 		t.Fatalf("default create response turbo = true, want false (raw=%s)", defaultResp.Raw)
@@ -656,11 +659,14 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 
 	// 3. Explicit turbo:true opts in to Turbo mode and promotes in-scope agent rows.
 	turboResp := createTaskViaMCP(t, mcpSrv, pg, map[string]any{
-		"name":        "mcp-turbo-" + sfx,
-		"description": "MCP explicit turbo=true test",
-		"goal":        goal,
-		"company_ids": []int64{companyID},
-		"turbo":       true,
+		"name":                 "mcp-turbo-" + sfx,
+		"description":          "MCP explicit turbo=true test",
+		"goal":                 goal,
+		"company_ids":          []int64{companyID},
+		"turbo":                true,
+		"scope_opt_out":        true,
+		"scope_opt_out_reason": "MCP integration lab target; no compiled manifest in this fixture",
+		"approve":              true,
 	})
 	if !turboResp.Turbo || !turboResp.TargetGate {
 		t.Fatalf("explicit turbo create response turbo=%v target_gate=%v, want true/true (raw=%s)", turboResp.Turbo, turboResp.TargetGate, turboResp.Raw)
@@ -688,9 +694,12 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 
 	// 4. Unlinked control task (no company_ids, default turbo=false) verifies company filtering excludes unlinked tasks.
 	unlinkedResp := createTaskViaMCP(t, mcpSrv, pg, map[string]any{
-		"name":        "mcp-unlinked-" + sfx,
-		"description": "MCP unlinked control task",
-		"goal":        goal,
+		"name":                 "mcp-unlinked-" + sfx,
+		"description":          "MCP unlinked control task",
+		"goal":                 goal,
+		"scope_opt_out":        true,
+		"scope_opt_out_reason": "MCP integration lab target; no compiled manifest in this fixture",
+		"approve":              true,
 	})
 	if unlinkedResp.Turbo || unlinkedResp.TargetGate || len(unlinkedResp.CompanyIDs) != 0 {
 		t.Fatalf("unlinked create response turbo=%v target_gate=%v company_ids=%v, want false/false/empty (raw=%s)",
@@ -749,9 +758,12 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 		t.Fatalf("unknown arg on artex_list_companies = %q, want unknown field", errText)
 	}
 	if errText := callMCPToolErr(t, mcpSrv, "artex_create_task", map[string]any{
-		"description": "should not be created",
-		"goal":        goal,
-		"company_id":  []int64{companyID},
+		"description":          "should not be created",
+		"goal":                 goal,
+		"company_id":           []int64{companyID},
+		"scope_opt_out":        true,
+		"scope_opt_out_reason": "unknown-field probe; the call must be rejected client-side before any HTTP request",
+		"approve":              true,
 	}); !strings.Contains(errText, "unknown field") {
 		t.Fatalf("unknown arg on artex_create_task = %q, want unknown field", errText)
 	}
@@ -769,9 +781,12 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 		t.Fatalf("unauthenticated artex_list_tasks = %q, want HTTP 401", errText)
 	}
 	if errText := callMCPToolErr(t, unauthSrv, "artex_create_task", map[string]any{
-		"description": "unauth create",
-		"goal":        goal,
-		"company_ids": []int64{companyID},
+		"description":          "unauth create",
+		"goal":                 goal,
+		"company_ids":          []int64{companyID},
+		"scope_opt_out":        true,
+		"scope_opt_out_reason": "unauthenticated-create probe; the backend must refuse with HTTP 401",
+		"approve":              true,
 	}); !strings.Contains(errText, "HTTP 401") {
 		t.Fatalf("unauthenticated artex_create_task = %q, want HTTP 401", errText)
 	}
@@ -974,6 +989,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 	respText := callMCPToolOK(t, mcpSrv, "artex_set_finding_status", map[string]any{
 		"finding_id": targetIDStr,
 		"status":     db.FindingRiskAccepted,
+		"approve":    true,
 	})
 	assertFindingDTOStatus(t, respText, targetRec.FindingID, db.FindingRiskAccepted)
 	assertStoredFindingAndNodeStatus(t, pg, targetRec.FindingID, targetRec.NodeID, db.FindingRiskAccepted, db.FindingRiskAccepted)
@@ -984,6 +1000,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 	respText = callMCPToolOK(t, mcpSrv, "artex_set_finding_status", map[string]any{
 		"finding_id": targetIDStr,
 		"status":     db.FindingFixed,
+		"approve":    true,
 	})
 	assertFindingDTOStatus(t, respText, targetRec.FindingID, db.FindingFixed)
 	assertStoredFindingAndNodeStatus(t, pg, targetRec.FindingID, targetRec.NodeID, db.FindingFixed, db.FindingFixed)
@@ -999,6 +1016,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 		respText = callMCPToolOK(t, mcpSrv, "artex_set_finding_status", map[string]any{
 			"finding_id": targetIDStr,
 			"status":     invalidating,
+			"approve":    true,
 		})
 		assertFindingDTOStatus(t, respText, targetRec.FindingID, invalidating)
 		assertStoredFindingAndNodeStatus(t, pg, targetRec.FindingID, targetRec.NodeID, invalidating, invalidating)
@@ -1010,6 +1028,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 	respText = callMCPToolOK(t, mcpSrv, "artex_set_finding_status", map[string]any{
 		"finding_id": targetIDStr,
 		"status":     db.FindingFixed,
+		"approve":    true,
 	})
 	assertFindingDTOStatus(t, respText, targetRec.FindingID, db.FindingFixed)
 	assertStoredFindingAndNodeStatus(t, pg, targetRec.FindingID, targetRec.NodeID, db.FindingFixed, db.FindingFixed)
@@ -1018,6 +1037,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 	errText := callMCPToolErr(t, mcpSrv, "artex_set_finding_status", map[string]any{
 		"finding_id": "999999999",
 		"status":     db.FindingFixed,
+		"approve":    true,
 	})
 	if !strings.Contains(errText, "HTTP 404") {
 		t.Fatalf("missing finding error = %q, want HTTP 404", errText)
@@ -1027,6 +1047,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 	errText = callMCPToolErr(t, mcpSrv, "artex_set_finding_status", map[string]any{
 		"finding_id": targetIDStr,
 		"status":     "not_a_status",
+		"approve":    true,
 	})
 	if !strings.Contains(errText, "invalid status") {
 		t.Fatalf("invalid status error = %q, want invalid status", errText)
@@ -1035,6 +1056,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 		"finding_id": targetIDStr,
 		"status":     db.FindingConfirmed,
 		"note":       "unsupported field",
+		"approve":    true,
 	})
 	if !strings.Contains(errText, "unknown field") {
 		t.Fatalf("extra field error = %q, want unknown field", errText)
@@ -1042,6 +1064,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 	errText = callMCPToolErr(t, mcpSrv, "artex_set_finding_status", map[string]any{
 		"Finding_ID": targetIDStr,
 		"Status":     db.FindingConfirmed,
+		"approve":    true,
 	})
 	if !strings.Contains(errText, "unknown field") {
 		t.Fatalf("case-variant key error = %q, want unknown field", errText)
@@ -1056,6 +1079,7 @@ func TestMCPSetFindingStatusPG(t *testing.T) {
 	errText = callMCPToolErr(t, unauthSrv, "artex_set_finding_status", map[string]any{
 		"finding_id": targetIDStr,
 		"status":     db.FindingIgnored,
+		"approve":    true,
 	})
 	if !strings.Contains(errText, "HTTP 401") {
 		t.Fatalf("unauthenticated error = %q, want HTTP 401", errText)
