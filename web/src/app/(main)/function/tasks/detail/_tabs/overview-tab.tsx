@@ -1601,7 +1601,7 @@ function TaskBudgetCard({ taskId }: { taskId: string }) {
           <span className="text-muted-foreground text-sm">
             {t("of {limit} cap", { limit: formatUsd(snap.limit_usd) })}
           </span>
-          <Badge variant="outline" className="ml-auto">
+          <Badge variant="outline" className="ms-auto">
             {snap.limit_source === "task"
               ? t("Task cap")
               : snap.limit_source === "env"
