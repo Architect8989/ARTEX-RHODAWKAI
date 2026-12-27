@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/egress"
 	"github.com/Rhodawk-AI/platform/intercept"
 	"github.com/Rhodawk-AI/platform/traffic"
 	"github.com/Rhodawk-AI/platform/wire"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 const (

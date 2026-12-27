@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/Rhodawk-AI/platform/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Rhodawk-AI/platform/llmpolicy"
 )
 
 // Member is one LLM profile in the chain, already built into a provider (wrapped

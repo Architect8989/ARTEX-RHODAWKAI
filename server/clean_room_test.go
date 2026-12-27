@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/traffic"
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // The interface is optional for a recorder: without this a change of either side

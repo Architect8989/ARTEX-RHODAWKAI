@@ -31,12 +31,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/skill"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/intercept"
 	"github.com/Rhodawk-AI/platform/notify"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/skill"
 	"gopkg.in/yaml.v3"
 )
 

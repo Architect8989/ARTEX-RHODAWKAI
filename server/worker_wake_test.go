@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Autumn-27/norma/llm"
 )
 
 // idleWorkers runs n worker loops of f's task, which look again after poll when no

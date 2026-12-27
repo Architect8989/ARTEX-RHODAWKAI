@@ -16,9 +16,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Rhodawk-AI/platform/agent"
 )
 
 // fakeProv is a scripted provider: script[i] is what the i-th call yields —

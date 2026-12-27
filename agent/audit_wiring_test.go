@@ -14,9 +14,9 @@ import (
 	"sync"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/sourceintel"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // memoryNodes answers the node queries of an exploration from a list, and every

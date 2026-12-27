@@ -12,12 +12,12 @@ import (
 	"sync"
 	"time"
 
+	acperm "github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/cvss"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/intercept"
 	"github.com/Rhodawk-AI/platform/knowledge"
-	acperm "github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // compactIntents distills intents to {id, summary, state, asset_ids, parents,

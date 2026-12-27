@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Rhodawk-AI/platform/llmpolicy"
 )
 
 type markedCompatProvider struct {

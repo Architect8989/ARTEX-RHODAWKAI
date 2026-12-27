@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/enrich"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // assetInterceptCandidates extracts the domain/IP/URL candidate strings of an

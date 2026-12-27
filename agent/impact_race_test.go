@@ -10,10 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/traffic"
 	"github.com/Rhodawk-AI/platform/wire"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 type raceAnswer struct {

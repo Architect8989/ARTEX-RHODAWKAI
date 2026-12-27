@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/intercept"
 	"github.com/Rhodawk-AI/platform/traffic"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 type fakeWireRecorder struct {

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Rhodawk-AI/platform/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Rhodawk-AI/platform/llmpolicy"
 )
 
 // Memory is independent of the main snapshot. Through is a persisted ordinal,

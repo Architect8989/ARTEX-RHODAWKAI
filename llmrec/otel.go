@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/Rhodawk-AI/platform/telemetry"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Rhodawk-AI/platform/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"

@@ -225,17 +225,17 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		capCfg.CallToken = meta.callToken
 	}
 	req := sandbox.ExecRequest{
-		Argv:         argv,
-		ExecID:       meta.execID,
-		Workdir:      containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:    timeoutMS,
-		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
-		ScopeCIDRs:   info.ScopeCIDRs,
-		DenyRules:    info.DenyRules,
+		Argv:                argv,
+		ExecID:              meta.execID,
+		Workdir:             containerWorkdir(info.TaskDir, workingDir),
+		TimeoutMS:           timeoutMS,
+		Env:                 sandbox.FilterPanelEnv(env),
+		ScopeDomains:        info.ScopeDomains,
+		ScopeCIDRs:          info.ScopeCIDRs,
+		DenyRules:           info.DenyRules,
 		ScopeManifestBytes:  info.ScopeManifestBytes,
 		ScopeManifestSHA256: info.ScopeManifestSHA256,
-		Capture:      capCfg,
+		Capture:             capCfg,
 	}
 	if info.PinPathGrants != nil {
 		grants, release, err := info.PinPathGrants(ctx)

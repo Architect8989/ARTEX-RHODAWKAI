@@ -21,9 +21,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/db"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Clean-room re-verification (opt-in, ARTEX_CLEAN_ROOM_RETEST). The only place
