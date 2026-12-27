@@ -478,8 +478,8 @@ func (s *Server) loadRestoredTask(taskID int64) {
 			break
 		}
 	}
-	if restored != nil && s.m.stagnation != nil {
-		s.m.stagnation.markStartupTask(restored.ID)
+	if restored != nil {
+		s.m.stagnation.Load().markStartupTask(restored.ID)
 	}
 	if restored == nil {
 		if task, ok := s.m.Task(id); ok {

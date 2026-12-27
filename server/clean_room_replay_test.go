@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/sandbox"
 	"github.com/Rhodawk-AI/platform/traffic"
 	"github.com/Rhodawk-AI/platform/wire"
-	"github.com/Autumn-27/norma/llm"
 )
 
 const (
@@ -84,7 +84,7 @@ func newReplayFixture(t *testing.T) *replayFixture {
 			var status, verdict, summary, note string
 			var steps int
 			if err := s.m.pg.QueryRow(`SELECT r.status,r.verdict,r.summary,f.verification_note,(SELECT count(*) FROM conversation_activities a WHERE a.conversation_id=r.conversation_id AND a.summary LIKE '%without a model%')
-				FROM finding_retests r JOIN findings f ON f.id=r.finding_id WHERE f.id=$1`, fx.f.FindingID).Scan(&status, &verdict, &summary, &note, &steps); err != nil {
+                                FROM finding_retests r JOIN findings f ON f.id=r.finding_id WHERE f.id=$1`, fx.f.FindingID).Scan(&status, &verdict, &summary, &note, &steps); err != nil {
 				t.Error(err)
 			}
 			if status != "running" || verdict != "" || summary != "" || steps != 0 || !strings.HasPrefix(note, "clean-room re-verification requested") {
@@ -299,13 +299,14 @@ func TestCleanRoomReplayLeavesDoubtToTheSession(t *testing.T) {
 			fx.exec(t, `UPDATE task_constraints SET created_at=now()-interval '1 hour',updated_at=now()+interval '1 second'`)
 		}, 0},
 		"banned host": {func(t *testing.T, fx *replayFixture) {
-			fx.s.m.stagnation = &stagnationLink{health: traffic.NewTargetHealthTracker()}
-			t.Cleanup(func() { fx.s.conversationWG.Wait(); fx.s.m.stagnation = nil })
+			link := &stagnationLink{health: traffic.NewTargetHealthTracker()}
+			fx.s.m.stagnation.Store(link)
+			t.Cleanup(func() { fx.s.conversationWG.Wait(); fx.s.m.stagnation.Store(nil) })
 			for _, route := range []string{"/a", "/b", "/c"} {
-				fx.s.m.stagnation.health.Observe(traffic.TargetHealthSample{TaskID: strconv.FormatInt(fx.tid, 10), Host: strings.TrimPrefix(fx.target.URL, "http://"),
+				link.health.Observe(traffic.TargetHealthSample{TaskID: strconv.FormatInt(fx.tid, 10), Host: strings.TrimPrefix(fx.target.URL, "http://"),
 					Method: "GET", Template: route, Path: route, StatusCode: 429, Header: http.Header{"Retry-After": {"3600"}}, At: time.Now()})
 			}
-			if bans, _ := fx.s.m.stagnation.health.Bans(strconv.FormatInt(fx.tid, 10)); len(bans) != 1 {
+			if bans, _ := link.health.Bans(strconv.FormatInt(fx.tid, 10)); len(bans) != 1 {
 				t.Fatalf("bans %+v", bans)
 			}
 		}, 0},
@@ -1077,8 +1078,8 @@ func TestReplayExchangeIsAPlainReadSentAsRecorded(t *testing.T) {
 		}
 	}
 	for _, word := range strings.Fields(`insert update delete drop alter create truncate rename grant merge remove destroy reset revoke cancel disable
-		shutdown reboot restart stop quit kill purge flush install unlink file_put_contents fwrite exec xp_a lo_a pg_a dbms_a utl_a dblink_a popen system subprocess ProcessBuilder
-		gopher: dict: expect:`) {
+                shutdown reboot restart stop quit kill purge flush install unlink file_put_contents fwrite exec xp_a lo_a pg_a dbms_a utl_a dblink_a popen system subprocess ProcessBuilder
+                gopher: dict: expect:`) {
 		if _, err := newReplayExchange(replayBinding("proof", "/a?q="+url.QueryEscape("1 "+word), "", nil)); err == nil {
 			t.Errorf("a payload with %s was accepted", word)
 		}

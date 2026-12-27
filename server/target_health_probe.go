@@ -360,10 +360,14 @@ func probeHTTPHead(ctx context.Context, host string, port int, dial targetLivene
 // a healthy sibling defers the pause, and refuses to pause an entire task while
 // another target host:port remains healthy and active.
 func (s *Server) shouldPauseForTargetHealth(ctx context.Context, ev traffic.TargetHealthEvent) bool {
-	if s == nil || s.m == nil || s.m.stagnation == nil || s.m.stagnation.health == nil {
+	if s == nil || s.m == nil {
 		return false
 	}
-	health := s.m.stagnation.health
+	link := s.m.stagnation.Load()
+	if link == nil || link.health == nil {
+		return false
+	}
+	health := link.health
 	if !health.EventCurrent(ev) {
 		return false
 	}

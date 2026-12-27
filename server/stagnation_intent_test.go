@@ -22,9 +22,10 @@ type stagnationFixture struct {
 func newStagnationFixture(t *testing.T, m *Manager, task string) *stagnationFixture {
 	t.Helper()
 	e := NewEngine(m)
-	m.stagnation = newStagnationLink(m, traffic.NewStagnationTracker(25))
-	t.Cleanup(m.stagnation.stop)
-	return &stagnationFixture{t: t, e: e, l: m.stagnation, task: task}
+	l := newStagnationLink(m, traffic.NewStagnationTracker(25))
+	m.stagnation.Store(l)
+	t.Cleanup(l.stop)
+	return &stagnationFixture{t: t, e: e, l: l, task: task}
 }
 
 func (f *stagnationFixture) start(intent int64) {

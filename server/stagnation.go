@@ -174,7 +174,7 @@ func (m *Manager) startStagnation() {
 		return
 	}
 	l := newStagnationLink(m, traffic.NewStagnationTracker(0))
-	m.stagnation = l
+	m.stagnation.Store(l)
 	m.traffic.AddObserver(l.observed)
 	m.traffic.AddTransportObserver(l.observedTransport)
 }
@@ -565,14 +565,15 @@ func (s *Server) pauseTaskForTargetHealth(ev traffic.TargetHealthEvent) {
 		return
 	}
 	_, err := s.applyTaskControlWithCauseCheck(t, "pause", agent.AbortTargetUnhealthy, func() error {
-		if s.m.stagnation == nil || s.m.stagnation.health == nil || !s.m.stagnation.health.EventCurrent(ev) {
+		link := s.m.stagnation.Load()
+		if link == nil || link.health == nil || !link.health.EventCurrent(ev) {
 			return errTargetHealthOutageStale
 		}
 		if t.planResets.Load() != planResets {
 			return errTargetHealthOutageStale
 		}
-		if s.m.stagnation.health.OtherHealthyTarget(ev.TaskID, ev.Host) {
-			s.m.stagnation.health.ResetEscalation(ev.TaskID, ev.Host, ev.Outage)
+		if link.health.OtherHealthyTarget(ev.TaskID, ev.Host) {
+			link.health.ResetEscalation(ev.TaskID, ev.Host, ev.Outage)
 			return errTargetHealthOutageStale
 		}
 		return nil
@@ -584,18 +585,22 @@ func (s *Server) pauseTaskForTargetHealth(ev traffic.TargetHealthEvent) {
 		return
 	}
 	log.Printf("[target-health] task %s pause: %v", ev.TaskID, err)
-	if s.m.stagnation != nil && s.m.stagnation.health != nil {
-		s.m.stagnation.health.ResetEscalation(ev.TaskID, ev.Host, ev.Outage)
+	if link := s.m.stagnation.Load(); link != nil && link.health != nil {
+		link.health.ResetEscalation(ev.TaskID, ev.Host, ev.Outage)
 	}
 }
 
 // healthOutageCurrent reports whether a transient health warning still refers
 // to the host's active outage generation.
 func (m *Manager) healthOutageCurrent(taskID, host string, outage uint64) bool {
-	if m == nil || m.stagnation == nil || m.stagnation.health == nil {
+	if m == nil {
 		return true
 	}
-	return m.stagnation.health.OutageCurrent(taskID, host, outage)
+	link := m.stagnation.Load()
+	if link == nil || link.health == nil {
+		return true
+	}
+	return link.health.OutageCurrent(taskID, host, outage)
 }
 
 // filterStaleTransientHints drops replayed target-health warnings whose outage

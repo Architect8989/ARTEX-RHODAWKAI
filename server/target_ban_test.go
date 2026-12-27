@@ -197,13 +197,14 @@ func newBanFixture(t *testing.T, goal string) *banFixture {
 	e := NewEngine(m)
 	e.localCleanup = func(string, ExecPrivilege) error { return nil }
 	// The link without its audit loop: the tests call scanBans themselves.
-	m.stagnation = &stagnationLink{m: m, tracker: traffic.NewStagnationTracker(1000), health: traffic.NewTargetHealthTracker(),
+	l := &stagnationLink{m: m, tracker: traffic.NewStagnationTracker(1000), health: traffic.NewTargetHealthTracker(),
 		wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}), auditStop: make(chan struct{})}
-	go m.stagnation.run()
+	m.stagnation.Store(l)
+	go l.run()
 	s := &Server{ctx: context.Background(), m: m, engine: e, chatBusy: map[string]bool{}, chatCancel: map[string]context.CancelCauseFunc{}}
-	m.stagnation.setUnreachableHandler(s.pauseTaskForTargetHealth)
-	t.Cleanup(func() { m.stagnation.stop(); raw.Close() })
-	return &banFixture{t: t, d: d, s: s, e: e, l: m.stagnation, task: task}
+	l.setUnreachableHandler(s.pauseTaskForTargetHealth)
+	t.Cleanup(func() { l.stop(); raw.Close() })
+	return &banFixture{t: t, d: d, s: s, e: e, l: l, task: task}
 }
 
 // intent adds an open intent. Lists are ordered as the database orders them.
@@ -1135,7 +1136,8 @@ func TestAuditLoopChecksBans(t *testing.T) {
 	l := newStagnationLink(f.s.m, traffic.NewStagnationTracker(1000))
 	t.Cleanup(l.stop)
 	l.setUnreachableHandler(f.s.pauseTaskForTargetHealth)
-	f.s.m.stagnation, f.l = l, l
+	f.s.m.stagnation.Store(l)
+	f.l = l
 	f.ban(banApp, 24*3600)
 	l.health.RecheckBans("7")
 	select {

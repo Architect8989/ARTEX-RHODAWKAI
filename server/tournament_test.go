@@ -197,12 +197,12 @@ func TestOpenTournament(t *testing.T) {
 		m := l.s.m // without traffic capture it has no link
 		link := &stagnationLink{m: m, tracker: traffic.NewStagnationTracker(1000), health: traffic.NewTargetHealthTracker(),
 			wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}), auditStop: make(chan struct{})}
-		m.stagnation = link
+		m.stagnation.Store(link)
 		go link.run()
 		t.Cleanup(link.stop)
 	}
 	ban := func(l *stallLab, t *testing.T) {
-		link := l.s.m.stagnation
+		link := l.s.m.stagnation.Load()
 		for _, answer := range []struct {
 			path   string
 			status int

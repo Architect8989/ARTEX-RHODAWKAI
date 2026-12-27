@@ -157,7 +157,7 @@ func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
 
 	// Probe answers <500: the outage is cleared instead of pausing.
 	tr, ev := escalatedTargetHealth(t, host, base)
-	s := &Server{m: &Manager{stagnation: &stagnationLink{health: tr}}, targetHealthProbe: func(context.Context, string, string, string) bool { return true }}
+	s := &Server{m: managerWithHealth(tr), targetHealthProbe: func(context.Context, string, string, string) bool { return true }}
 	if s.shouldPauseForTargetHealth(context.Background(), ev) {
 		t.Fatal("pause approved despite successful liveness probe")
 	}
@@ -176,7 +176,7 @@ func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		ev2, _ = tr2.ObserveTransport(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("e%d", i), Transport: true, Source: "proxy", At: base.Add(time.Duration(30+i) * time.Second)})
 	}
-	s2 := &Server{m: &Manager{stagnation: &stagnationLink{health: tr2}}, targetHealthProbe: func(context.Context, string, string, string) bool { return false }}
+	s2 := &Server{m: managerWithHealth(tr2), targetHealthProbe: func(context.Context, string, string, string) bool { return false }}
 	if s2.shouldPauseForTargetHealth(context.Background(), ev2) {
 		t.Fatal("pause approved while a healthy sibling target remains")
 	}
@@ -196,7 +196,7 @@ func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
 
 	// Probe fails and no other host remains: pause is approved.
 	tr3, ev3 := escalatedTargetHealth(t, host, base)
-	s3 := &Server{m: &Manager{stagnation: &stagnationLink{health: tr3}}, targetHealthProbe: func(context.Context, string, string, string) bool { return false }}
+	s3 := &Server{m: managerWithHealth(tr3), targetHealthProbe: func(context.Context, string, string, string) bool { return false }}
 	if !s3.shouldPauseForTargetHealth(context.Background(), ev3) {
 		t.Fatal("pause not approved after failed probe with no healthy sibling")
 	}
@@ -395,4 +395,13 @@ func TestProbeTargetLivenessWithDial(t *testing.T) {
 	if alive, dials, _ := run(http.StatusOK, true, ""); !alive || dials != 1 {
 		t.Fatalf("unknown-scheme TLS probe alive=%v dials=%d, want TLS first", alive, dials)
 	}
+}
+
+// managerWithHealth wraps a bare health tracker in a race-safe manager field:
+// Manager.stagnation is an atomic.Pointer so a test reinstall cannot race a
+// concurrent reader (plannerLoop banHold).
+func managerWithHealth(tr *traffic.TargetHealthTracker) *Manager {
+	m := &Manager{}
+	m.stagnation.Store(&stagnationLink{health: tr})
+	return m
 }

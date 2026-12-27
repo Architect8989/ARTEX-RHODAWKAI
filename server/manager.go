@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/config"
 	pgdb "github.com/Rhodawk-AI/platform/db"
@@ -31,7 +32,6 @@ import (
 	"github.com/Rhodawk-AI/platform/sandbox"
 	"github.com/Rhodawk-AI/platform/traffic"
 	"github.com/Rhodawk-AI/platform/traffic/rewrite"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Task is one engagement: a description + goal + its own exploration store,
@@ -366,13 +366,13 @@ type Manager struct {
 	dir         string
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
-	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
-	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
-	interceptor *intercept.Interceptor // user-configured tool-call interception rules
-	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
-	stagnation  *stagnationLink        // traffic stagnation detector (stagnation.go); set once by NewManager
-	oob         *oobLink               // opt-in task-scoped OOB callback listener (oob.go); nil while off
-	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
+	traffic     *traffic.Traffic               // process-wide recording proxy (may be nil)
+	enrich      *enrich.Engine                 // engine-side asset auto-completion (DNS/HTTP)
+	interceptor *intercept.Interceptor         // user-configured tool-call interception rules
+	jepa        *jepaLink                      // world model, nil while it is off (jepa.go); set once by NewManager
+	stagnation  atomic.Pointer[stagnationLink] // traffic stagnation detector (stagnation.go); production installs it once in startStagnation, tests may reinstall it — atomic so a reinstall cannot race a reader (plannerLoop banHold)
+	oob         *oobLink                       // opt-in task-scoped OOB callback listener (oob.go); nil while off
+	engine      atomic.Pointer[Engine]         // running engine, set by NewEngine
 
 	// scopeStageRoot is the scope-compile staging root (PR9): the root the
 	// bound-manifest loader (bindTaskScopeManifest) resolves a task's sealed
@@ -1387,9 +1387,7 @@ func (m *Manager) Close() error {
 	if m.jepa != nil {
 		m.jepa.close()
 	}
-	if m.stagnation != nil {
-		m.stagnation.stop()
-	}
+	m.stagnation.Load().stop()
 	if m.oob != nil && m.oob.listener != nil {
 		_ = m.oob.listener.Close()
 	}
@@ -1877,9 +1875,7 @@ func (m *Manager) LoadExisting() []*Task {
 		t := m.taskFromPG(pt)
 		m.tasks[id] = t
 		loaded = append(loaded, t)
-		if m.stagnation != nil {
-			m.stagnation.markStartupTask(id)
-		}
+		m.stagnation.Load().markStartupTask(id)
 	}
 	if m.active == "" {
 		var newest *Task
@@ -1998,52 +1994,52 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	}
 
 	const admitSQL = `UPDATE tasks
-	SET status=$2,
-	    completed_at=CASE
-	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
-	        ELSE NULL
-	    END,
-	    paused=false,
-	    queued=$3,
-	    queued_at=CASE
-	        WHEN NOT $3 THEN NULL
-	        WHEN $5 AND queued THEN COALESCE(queued_at, now())
-	        ELSE now()
-	    END,
-	    queue_mode=CASE
-	        WHEN NOT $3 THEN ''
-	        WHEN ($5 AND queued AND queue_mode='bootstrap') OR $4='bootstrap' THEN 'bootstrap'
-	        ELSE 'resume'
-	    END,
-	    first_run_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
-	        ELSE first_run_at
-	    END,
-	    deadline_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
-	        -- Leaving the paused state: credit the paused interval back onto the
-	        -- deadline so the timeout budget only counts running time (#1).
-	        WHEN paused_at IS NOT NULL AND deadline_at IS NOT NULL THEN deadline_at + (now() - paused_at)
-	        ELSE deadline_at
-	    END,
-	    paused_at=NULL,
-	    -- A revive (terminal -> non-terminal) starts a new run: drop the previous
-	    -- run's end reason (e.g. budget) so it never marks the new one.
-	    end_reason=CASE
-	        WHEN $2 NOT IN ('done','failed','timeout') THEN ''
-	        ELSE end_reason
-	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	  AND (NOT paused OR $8)
-	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
-	                         WHERE g.exploration_id = tasks.exploration_id
-	                           AND g.kind = 'goal' AND g.state = 'open'))
-	  -- An archive worker that could not read its own outcome leaves the job
-	  -- archiving with the workspace staged. Admitting the task then would run
-	  -- it without its files, so the fence keeps the row untouched until the
-	  -- archive is recovered or restored.
-	  AND NOT EXISTS (SELECT 1 FROM task_archives a WHERE a.task_id=tasks.id AND a.state='archiving')
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`
+        SET status=$2,
+            completed_at=CASE
+                WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
+                ELSE NULL
+            END,
+            paused=false,
+            queued=$3,
+            queued_at=CASE
+                WHEN NOT $3 THEN NULL
+                WHEN $5 AND queued THEN COALESCE(queued_at, now())
+                ELSE now()
+            END,
+            queue_mode=CASE
+                WHEN NOT $3 THEN ''
+                WHEN ($5 AND queued AND queue_mode='bootstrap') OR $4='bootstrap' THEN 'bootstrap'
+                ELSE 'resume'
+            END,
+            first_run_at=CASE
+                WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+                ELSE first_run_at
+            END,
+            deadline_at=CASE
+                WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+                -- Leaving the paused state: credit the paused interval back onto the
+                -- deadline so the timeout budget only counts running time (#1).
+                WHEN paused_at IS NOT NULL AND deadline_at IS NOT NULL THEN deadline_at + (now() - paused_at)
+                ELSE deadline_at
+            END,
+            paused_at=NULL,
+            -- A revive (terminal -> non-terminal) starts a new run: drop the previous
+            -- run's end reason (e.g. budget) so it never marks the new one.
+            end_reason=CASE
+                WHEN $2 NOT IN ('done','failed','timeout') THEN ''
+                ELSE end_reason
+            END
+        WHERE id=$1 AND deleted_at IS NULL AND status=$6
+          AND (NOT paused OR $8)
+          AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
+                                 WHERE g.exploration_id = tasks.exploration_id
+                                   AND g.kind = 'goal' AND g.state = 'open'))
+          -- An archive worker that could not read its own outcome leaves the job
+          -- archiving with the workspace staged. Admitting the task then would run
+          -- it without its files, so the fence keeps the row untouched until the
+          -- archive is recovered or restored.
+          AND NOT EXISTS (SELECT 1 FROM task_archives a WHERE a.task_id=tasks.id AND a.state='archiving')
+        RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`
 
 	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
 	var committedMode string

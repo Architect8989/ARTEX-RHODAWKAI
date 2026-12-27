@@ -14,12 +14,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/intercept"
 	"github.com/Rhodawk-AI/platform/sandbox"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -592,8 +592,10 @@ func (e *Engine) markBanResume(t *Task) {
 		return
 	}
 	t.planResets.Add(1)
-	if e.m != nil && e.m.stagnation != nil && e.m.stagnation.health != nil {
-		e.m.stagnation.health.RecheckBans(t.ID)
+	if e.m != nil {
+		if link := e.m.stagnation.Load(); link != nil && link.health != nil {
+			link.health.RecheckBans(t.ID)
+		}
 	}
 }
 
@@ -615,11 +617,13 @@ func (e *Engine) ResumePlanning(t *Task) {
 		}
 		cancel()
 	}
-	if e.m != nil && e.m.stagnation != nil && e.m.stagnation.health != nil {
+	if e.m != nil {
 		// Mark active bans for recheck and no-auto-pause synchronously with
 		// the operator resume so an already queued BanPauseDue cannot pause
 		// the task again before the next scanBans tick.
-		e.m.stagnation.health.RecheckBans(t.ID)
+		if link := e.m.stagnation.Load(); link != nil && link.health != nil {
+			link.health.RecheckBans(t.ID)
+		}
 	}
 	t.Notify()
 }
@@ -767,7 +771,7 @@ func (e *Engine) registerWorkForTask(taskID string, intentID int64, cancel conte
 	e.work[intentID] = &workExecution{taskID: taskID, cancel: cancel, done: make(chan error, 1)}
 	e.workMu.Unlock()
 	if e.m != nil {
-		e.m.stagnation.intentStarted(taskID, intentID, alone)
+		e.m.stagnation.Load().intentStarted(taskID, intentID, alone)
 	}
 }
 
@@ -791,7 +795,7 @@ func (e *Engine) detachWork(intentID int64) (action string, complete func(error)
 		return action, func(error) {}
 	}
 	if e.m != nil {
-		e.m.stagnation.intentEnded(run.taskID, intentID)
+		e.m.stagnation.Load().intentEnded(run.taskID, intentID)
 	}
 	return action, func(err error) { run.done <- err }
 }

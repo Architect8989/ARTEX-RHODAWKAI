@@ -284,10 +284,14 @@ func (th *taskHosts) names(host string) bool {
 
 // banHold returns nil when no host of the task is banned.
 func (e *Engine) banHold(t *Task) *banHold {
-	if e.m == nil || e.m.stagnation == nil {
+	if e.m == nil {
 		return nil
 	}
-	bans, answering := e.m.stagnation.health.Bans(t.ID)
+	link := e.m.stagnation.Load()
+	if link == nil {
+		return nil
+	}
+	bans, answering := link.health.Bans(t.ID)
 	if len(bans) == 0 {
 		return nil
 	}
@@ -453,12 +457,16 @@ func (s *Server) handleTargetBan(ev traffic.TargetHealthEvent) {
 }
 
 func (s *Server) checkTargetBan(ev traffic.TargetHealthEvent) {
-	if s == nil || s.m == nil || s.m.stagnation == nil || s.m.stagnation.health == nil {
+	if s == nil || s.m == nil {
+		return
+	}
+	link := s.m.stagnation.Load()
+	if link == nil || link.health == nil {
 		return
 	}
 	t, ok := s.m.Task(ev.TaskID)
 	if !ok || t == nil || s.engine == nil || !s.engine.dispatching(t) {
-		s.m.stagnation.health.CancelBanCheck(ev)
+		link.health.CancelBanCheck(ev)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), banCheckTimeout)
@@ -467,12 +475,12 @@ func (s *Server) checkTargetBan(ev traffic.TargetHealthEvent) {
 	if check == nil {
 		check = s.sendBanCheck
 	}
-	out, ok := s.m.stagnation.health.FinishBanCheck(ev, check(ctx, ev))
+	out, ok := link.health.FinishBanCheck(ev, check(ctx, ev))
 	if !ok {
 		return
 	}
 	if out.Ban == traffic.BanLifted {
-		s.m.stagnation.banLifted(out)
+		link.banLifted(out)
 		return
 	}
 	log.Printf("[target-health] task %s: %s still refuses this client, next check at %s", ev.TaskID, oneLineBounded(ev.Host, 120), out.Until.UTC().Format(time.RFC3339))

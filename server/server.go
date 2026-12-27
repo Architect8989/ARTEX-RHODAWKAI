@@ -27,6 +27,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/llm"
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Autumn-27/norma/transcript"
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/archivestore"
 	"github.com/Rhodawk-AI/platform/cvss"
@@ -41,9 +44,6 @@ import (
 	"github.com/Rhodawk-AI/platform/server/perm"
 	"github.com/Rhodawk-AI/platform/traffic"
 	"github.com/Rhodawk-AI/platform/verify"
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -322,8 +322,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
-	if m != nil && m.stagnation != nil {
-		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
+	if m != nil {
+		m.stagnation.Load().setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
 		})
 	}
@@ -570,9 +570,7 @@ func (s *Server) restoreTaskRuntimes() {
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
-		if m.stagnation != nil {
-			m.stagnation.markStartupTask(t.ID)
-		}
+		m.stagnation.Load().markStartupTask(t.ID)
 		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
 		// owns them) so they re-claim instead of spinning forever in the UI.
@@ -701,9 +699,10 @@ func (s *Server) profileConfig(p *db.LLMProfile) (agent.Config, bool, error) {
 	if !ok {
 		return agent.Config{}, false, fmt.Errorf("active LLM profile %q (%s / %s) is not usable: no API key", p.Name, p.Format, p.Model)
 	}
-	s.cfgMu.Lock()
-	s.llmProf = p.Name
-	s.cfgMu.Unlock()
+	// Pure read: no installed-state mutation here. applyLLM's mid-reload
+	// validation calls this for the profile it found active, and a rejected
+	// reload must leave s.llmProf (and every other installed field) exactly
+	// as it was — TestProfileReloadRejectsIncompleteSnapshot pins that.
 	return cfg, true, nil
 }
 

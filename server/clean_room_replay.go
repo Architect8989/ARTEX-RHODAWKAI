@@ -348,8 +348,8 @@ func (s *Server) replayAllowed(ctx context.Context, tid int64, x replayExchange,
 		return errors.New("the task is gone")
 	}
 	host, port := x.endpoint()
-	if s.m.stagnation != nil {
-		if bans, _ := s.m.stagnation.health.Bans(taskID); (&banHold{bans: bans}).banned(host, port) {
+	if link := s.m.stagnation.Load(); link != nil {
+		if bans, _ := link.health.Bans(taskID); (&banHold{bans: bans}).banned(host, port) {
 			return errors.New("the host has banned the task")
 		}
 	}
