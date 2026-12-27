@@ -17,9 +17,9 @@ import (
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/egress"
-	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it

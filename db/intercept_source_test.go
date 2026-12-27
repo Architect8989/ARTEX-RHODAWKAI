@@ -3,8 +3,8 @@ package db_test
 import (
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // The judge writer (package intercept) and the decision_source readers (package

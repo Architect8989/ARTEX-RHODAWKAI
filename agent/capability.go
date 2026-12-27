@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 var capabilityStrictOverride atomic.Int32 // 0=env, 1=shadow(false), 2=strict(true)

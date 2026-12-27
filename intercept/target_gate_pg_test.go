@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // The tests below run the gate against PostgreSQL: the real store, the real

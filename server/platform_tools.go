@@ -10,7 +10,7 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // Platform operation tools (for the built-in Auto agent): create/edit skills,

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestReviewInputIgnoresAuditHistoryAndPreservesCurrentCall(t *testing.T) {

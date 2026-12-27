@@ -3,7 +3,7 @@ package intercept
 import (
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // The target side (NormalizeTarget) and the rule side

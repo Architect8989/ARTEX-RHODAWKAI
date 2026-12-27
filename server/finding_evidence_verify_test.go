@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/evidence/exportverify"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/evidence/exportverify"
 )
 
 // These tests hold evidence/exportverify to the real export writer. They need

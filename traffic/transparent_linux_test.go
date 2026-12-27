@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Autumn-27/artex/egress"
 )
 
 const transparentRedirectChildEnv = "ARTEX_TRANSPARENT_REDIRECT_CHILD"

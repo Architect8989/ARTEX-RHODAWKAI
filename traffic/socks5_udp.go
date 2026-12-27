@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Autumn-27/artex/egress"
 )
 
 var (

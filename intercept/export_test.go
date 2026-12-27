@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // DialGate exposes the pinned-dial fixture of target_dial_test.go to the tests

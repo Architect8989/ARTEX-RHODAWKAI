@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/egress"
-	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // pinNoiseOff runs t with the off noise profile, whatever ARTEX_NOISE_PROFILE says.

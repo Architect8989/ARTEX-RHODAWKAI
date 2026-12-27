@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/llmpolicy"
+	"github.com/Autumn-27/artex/llmpolicy"
 )
 
 func TestAffinityProfileRoundTrip(t *testing.T) {

@@ -16,10 +16,10 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
-	"github.com/Rhodawk-AI/platform/agent"
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/intercept"
-	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func newSandboxRetestServer(t *testing.T) (*Server, int64, *stubSandboxClient) {

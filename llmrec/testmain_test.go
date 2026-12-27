@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // Run against this package's own database (db.SuffixTestDatabase, #80): the

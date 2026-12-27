@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/knowledge"
+	"github.com/Autumn-27/artex/knowledge"
 )
 
 // knowledgeLookup is a read-only taxonomy lookup shared by the planner and the

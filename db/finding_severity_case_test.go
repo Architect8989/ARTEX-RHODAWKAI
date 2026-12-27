@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/notify"
+	"github.com/Autumn-27/artex/notify"
 )
 
 // A model can write the severity of report_finding as "High" or " critical ".

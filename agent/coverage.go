@@ -3,7 +3,7 @@ package agent
 import (
 	"log/slog"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // coverageOn reports whether asset-coverage tools stay available for this task.

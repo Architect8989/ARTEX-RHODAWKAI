@@ -18,7 +18,7 @@ import (
 
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 const socket = "/tmp/artex-mcp.sock"

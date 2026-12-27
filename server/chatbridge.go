@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/chatbridge"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/chatbridge"
+	"github.com/Autumn-27/artex/db"
 )
 
 // The inbound chat bridge (issue #5): one long-poll loop per registered

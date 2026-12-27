@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // PG test: needs a PostgreSQL database (ARTEX_PG_DSN); skipped without one.

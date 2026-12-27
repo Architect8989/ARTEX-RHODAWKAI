@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/Rhodawk-AI/platform/server/perm"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 // apiMux is the /api/ mux plus the permission recorded for each pattern.

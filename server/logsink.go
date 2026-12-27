@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // LogLine is one captured backend log entry exposed by the /api/logs endpoints.

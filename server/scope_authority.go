@@ -27,8 +27,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // scopeCodeRequired is the machine-readable code of the PR8 enforcement: the

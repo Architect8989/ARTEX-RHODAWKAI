@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 var version = "dev"

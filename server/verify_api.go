@@ -20,7 +20,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/verify"
+	"github.com/Autumn-27/artex/verify"
 )
 
 // VerifyRunnerConfig wires the PR19 endpoints plus the background

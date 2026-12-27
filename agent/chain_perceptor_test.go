@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 func makeTestNode(t *testing.T, id int64, kind, state string, payload map[string]any) *db.Node {

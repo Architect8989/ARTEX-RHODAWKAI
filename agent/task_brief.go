@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // TaskBrief is a compact coordination snapshot giving a worker immediate visibility

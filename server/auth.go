@@ -27,8 +27,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/Rhodawk-AI/platform/config"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/db"
 )
 
 const (

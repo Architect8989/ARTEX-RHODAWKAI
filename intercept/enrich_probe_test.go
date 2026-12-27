@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/enrich"
-	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Autumn-27/artex/enrich"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // F13: the HTTP probe of the enrich engine connects through the pinned dialer.

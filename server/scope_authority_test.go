@@ -20,9 +20,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/sandbox"
-	"github.com/Rhodawk-AI/platform/server/perm"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 // scopeAuthorityFixture is the PG-backed fixture for the authority tests.

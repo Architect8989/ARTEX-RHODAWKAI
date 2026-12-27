@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/server/perm"
-	"github.com/Rhodawk-AI/platform/verify"
+	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Autumn-27/artex/verify"
 )
 
 func TestVerifyRoutesRegisteredAuthenticated(t *testing.T) {

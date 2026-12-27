@@ -7,8 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/agent"
-	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestChaosConcurrentDoubleCancel(t *testing.T) {

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Autumn-27/artex/egress"
 )
 
 // Opt-in environment flags for the Linux transparent TCP inbound listener (P4.1b).

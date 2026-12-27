@@ -10,8 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/norma/hook"
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // A guard with no interceptor no longer hard-blocks anything: destructive/exfil

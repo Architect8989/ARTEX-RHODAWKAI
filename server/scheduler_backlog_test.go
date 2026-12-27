@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // fakeSchedStore is an in-memory stand-in for the scheduler's tables: zero

@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // assetInterceptCandidates extracts the domain/IP/URL candidate strings of an

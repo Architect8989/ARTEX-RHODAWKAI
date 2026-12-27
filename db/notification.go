@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/notify"
+	"github.com/Autumn-27/artex/notify"
 )
 
 // This file is the channel configuration and event layer for IM delivery. Claiming

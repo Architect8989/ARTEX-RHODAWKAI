@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestAssetLabelBracketsIPv6WithPort(t *testing.T) {

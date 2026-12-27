@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/Rhodawk-AI/platform/notify"
+	"github.com/Autumn-27/artex/notify"
 )
 
 // KindTelegram is the Telegram Bot API transport.

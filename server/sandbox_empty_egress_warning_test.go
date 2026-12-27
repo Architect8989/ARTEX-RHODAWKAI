@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // TestEmptyEgressScopeWarning covers the chat-spawn scope trap of issue #830:

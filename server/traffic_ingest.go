@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"unicode/utf8"
 
-	"github.com/Rhodawk-AI/platform/traffic"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // Ingest caps: a browser tab can produce a burst of entries, but the ingest

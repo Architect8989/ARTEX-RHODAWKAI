@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Through the recording proxy the sandbox dialer only opens the proxy, and

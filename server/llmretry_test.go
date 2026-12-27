@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/agent"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 )
 
 // With no configuration at all, the resolved result must be all zeros — i.e. the

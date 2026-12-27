@@ -3,7 +3,7 @@ package intercept
 import (
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 const customToolApproval = `^(?:create_custom_tool|update_custom_tool)$`

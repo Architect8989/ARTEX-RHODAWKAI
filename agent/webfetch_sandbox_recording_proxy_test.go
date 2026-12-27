@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // registerRecordingProxy registers proxyURL as the recording proxy for one

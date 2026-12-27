@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 type sandboxProxyEntry struct {

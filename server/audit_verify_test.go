@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/server/perm"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 // newAuditVerifyTestServer builds the endpoint behind the REAL requirePerm

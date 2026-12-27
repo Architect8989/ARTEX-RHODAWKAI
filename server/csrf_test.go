@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // csrfRequest builds a request to http://example.com (the httptest default

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/llmpool"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpool"
 )
 
 func TestHealthSyncLoopWritesLatest(t *testing.T) {

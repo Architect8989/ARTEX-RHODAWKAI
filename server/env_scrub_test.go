@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Autumn-27/artex/agent"
 )
 
 // A child process spawned after startup must not see the startup secrets, while

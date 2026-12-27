@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/egress"
-	"github.com/Rhodawk-AI/platform/traffic"
+	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // --- proxy pool health check (#545, part 3) ---

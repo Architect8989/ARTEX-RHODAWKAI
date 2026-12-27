@@ -12,7 +12,7 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Autumn-27/artex/agent"
 )
 
 type captureToolsLLM struct {

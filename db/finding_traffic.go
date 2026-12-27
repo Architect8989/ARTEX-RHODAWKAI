@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/notify"
+	"github.com/Autumn-27/artex/notify"
 )
 
 var (

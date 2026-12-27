@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 const blueExtraBody = `{"access_programs":{"cyber":"daybreak_blue"}}`

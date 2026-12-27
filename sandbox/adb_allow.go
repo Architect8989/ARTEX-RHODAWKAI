@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Rhodawk-AI/platform/internal/managementnet"
+	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
 // EnvADBAllowEndpoints is the task egress proxy's list of exact ip:port ADB

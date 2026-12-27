@@ -31,9 +31,9 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 
-	"github.com/Rhodawk-AI/platform/agent"
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/governance/budget"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/governance/budget"
 )
 
 // usdGateFor returns the task's USD gate, creating it on first use. The gate

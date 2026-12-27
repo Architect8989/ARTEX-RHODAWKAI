@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Autumn-27/artex/agent"
 )
 
 // triageClient builds the advisory triage client from the configured profile, or

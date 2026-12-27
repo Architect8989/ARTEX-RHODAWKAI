@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/llmrec"
+	"github.com/Autumn-27/artex/llmrec"
 )
 
 type recordCaptureHandler struct {

@@ -15,7 +15,7 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Autumn-27/artex/agent"
 )
 
 // Root test of the command-output spill. The agent turned <run dir>/cmd-output into

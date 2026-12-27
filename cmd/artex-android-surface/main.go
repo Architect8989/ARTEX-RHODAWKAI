@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/Rhodawk-AI/platform/android"
+	"github.com/Autumn-27/artex/android"
 )
 
 func main() {

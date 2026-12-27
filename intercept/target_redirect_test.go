@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // Step 1.9: every redirect hop of a platform-owned client goes through the gate.

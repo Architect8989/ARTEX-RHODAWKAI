@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // Block codes of the gate decision. Like the codes of a target request they

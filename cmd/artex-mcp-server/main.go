@@ -25,9 +25,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/config"
-	"github.com/Rhodawk-AI/platform/governance/redaction"
-	"github.com/Rhodawk-AI/platform/mcp/policy"
+	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/governance/redaction"
+	"github.com/Autumn-27/artex/mcp/policy"
 )
 
 const (

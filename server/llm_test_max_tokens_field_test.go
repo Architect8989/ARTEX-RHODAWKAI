@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // The llm/test button must send the output cap under the key the profile is

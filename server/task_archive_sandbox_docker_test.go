@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/sandbox"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Requires a disposable PostgreSQL database, a local Docker daemon and prebuilt

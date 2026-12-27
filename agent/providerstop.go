@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/Rhodawk-AI/platform/llmrec"
+	"github.com/Autumn-27/artex/llmrec"
 )
 
 // IsRefusalStop reports whether a provider stop reason means the provider's

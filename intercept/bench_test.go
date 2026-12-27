@@ -3,7 +3,7 @@ package intercept
 import (
 	"testing"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 func benchRuleSet() []db.InterceptRule {

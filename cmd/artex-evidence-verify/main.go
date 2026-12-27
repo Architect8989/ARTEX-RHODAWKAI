@@ -20,7 +20,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/Rhodawk-AI/platform/evidence/exportverify"
+	"github.com/Autumn-27/artex/evidence/exportverify"
 )
 
 func main() {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/config"
+	"github.com/Autumn-27/artex/config"
 )
 
 // nativeHTTPObserver belongs to one tool invocation. Each call of its concrete

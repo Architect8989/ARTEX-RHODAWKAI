@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
-	"github.com/Rhodawk-AI/platform/agent"
-	pgdb "github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/llmrec"
+	"github.com/Autumn-27/artex/agent"
+	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmrec"
 )
 
 func testBudgetLedger(t *testing.T, e *Engine, id string) *agent.BudgetLedger {

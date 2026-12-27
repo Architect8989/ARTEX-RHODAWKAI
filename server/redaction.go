@@ -20,8 +20,8 @@ package server
 //     echoed by the model never reaches the transcript/API response.
 
 import (
-	"github.com/Rhodawk-AI/platform/db"
-	"github.com/Rhodawk-AI/platform/governance/redaction"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/governance/redaction"
 )
 
 // redactFindingCopy returns a shallow copy of f with the reporter-authored

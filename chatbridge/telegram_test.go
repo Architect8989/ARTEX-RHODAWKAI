@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/notify"
+	"github.com/Autumn-27/artex/notify"
 )
 
 const testToken = "123456789:AAtest_token-abcdefghijklmnop"

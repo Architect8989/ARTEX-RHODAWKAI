@@ -26,8 +26,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/config"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/db"
 	shsyntax "mvdan.cc/sh/v3/syntax"
 )
 

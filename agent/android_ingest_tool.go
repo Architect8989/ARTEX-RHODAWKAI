@@ -16,8 +16,8 @@ import (
 
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Rhodawk-AI/platform/android"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/android"
+	"github.com/Autumn-27/artex/db"
 )
 
 const (

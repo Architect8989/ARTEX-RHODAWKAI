@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Rhodawk-AI/platform/agent"
-	"github.com/Rhodawk-AI/platform/llmpolicy"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/llmpolicy"
 )
 
 // previewLLMPolicy resolves draft settings without credentials, database access,

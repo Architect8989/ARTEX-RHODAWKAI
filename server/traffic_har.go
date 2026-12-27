@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/traffic"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 func parseTrafficTime(q url.Values, name string) (*int64, error) {

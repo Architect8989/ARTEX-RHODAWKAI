@@ -1,4 +1,4 @@
-module github.com/Rhodawk-AI/platform
+module github.com/Autumn-27/artex
 
 go 1.26.11
 

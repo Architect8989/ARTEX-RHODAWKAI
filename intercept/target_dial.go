@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // The HTTP clients the platform owns (WebFetch and the custom http tool)

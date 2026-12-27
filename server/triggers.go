@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/db"
 )
 
 // ---------- P3 agent triggers (custom agents only) ----------

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/agent"
-	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 )
 
 func runInfoHasDeny(info agent.SandboxRunInfo, kind, pattern string) bool {

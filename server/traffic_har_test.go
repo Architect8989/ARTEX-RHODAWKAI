@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rhodawk-AI/platform/traffic"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 func TestTrafficHARExportMatchesCompanyView(t *testing.T) {
