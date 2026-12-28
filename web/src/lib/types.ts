@@ -47,7 +47,7 @@ export interface Task {
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
-  turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
+  turbo?: boolean; // Turbo mode (off by default): the platform accepts this task's approvals automatically when the operator opts in; block rules and network controls still apply
   scope_manifest_id?: string; // sealed scope manifest this task is bound to (PR8 scope authority; mutually exclusive with scope_opt_out)
   scope_opt_out?: boolean; // explicit operator opt-out from the sealed-scope requirement (requires scope_opt_out_reason)
   scope_opt_out_reason?: string; // justification recorded when scope_opt_out is true

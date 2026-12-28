@@ -98,6 +98,11 @@ type budgetFixture struct {
 	m  *Manager
 	s  *Server
 	pg *db.DB
+	// profile ids for the P1/L2 pricing suite (0 until newPricingFixture sets
+	// them; other suites ignore them).
+	unpricedProfileID int64
+	freeProfileID     int64
+	pricedProfileID   int64
 }
 
 func newBudgetFixture(t *testing.T) *budgetFixture {

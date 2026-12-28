@@ -112,7 +112,8 @@ test("mock Turbo is counted on its own and its PATCH refreshes posture", async (
     method: "POST",
     body: JSON.stringify({ name: "plain", description: "plain", goal: "fixture" }),
   });
-  assert.equal(plain.turbo, true);
+  // P18-2: omitted turbo defaults to off again.
+  assert.equal(plain.turbo, false);
   await http(`/tasks/${plain.id}`, { method: "DELETE", body: JSON.stringify({}) });
 
   const manual = await http("/tasks", {

@@ -21,10 +21,12 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Rhodawk-AI/platform/db"
@@ -190,16 +192,195 @@ func (s *Server) createScopeAuthority(w http.ResponseWriter, r *http.Request, re
 		writeScopeAuthorityErr(w, err)
 		return db.TaskScopeAuthority{}, false
 	}
+	// L3 split-brain guard: every seeded target (goal host, whitelisted
+	// intercept rules, credential domains) must sit inside the manifest the
+	// task is about to be bound to, checked BEFORE the task row exists. A
+	// bound task whose own targets the PEP would refuse is rejected here with
+	// 422 TARGET_OUTSIDE_MANIFEST instead of failing (or worse, silently
+	// retrying) once the run starts.
+	if err := s.checkCreateTaskTargetsAgainstManifest(req, row); err != nil {
+		writeScopeCompileErr(w, http.StatusUnprocessableEntity, scopeCodeTargetOutside,
+			err.Error())
+		return db.TaskScopeAuthority{}, false
+	}
 	out.ManifestID = row.ID
 	out.OptOut = false
 	out.Reason, out.By = "", ""
 	return out, true
 }
 
+// stagedManifestForTargetCheck re-reads the bound manifest's staged artifact
+// (the exact os.Root + VerifyManifestBytes + hash discipline
+// verifyStagedManifestForBinding uses) and parses it, so target validation
+// judges the SAME bytes the PEP will later enforce.
+func stagedManifestForTargetCheck(row *db.ScopeManifest, stageRoot string) (*sandbox.CompiledScopeManifest, error) {
+	if row.ManifestSHA256 == "" || len(row.ManifestSHA256) != 64 {
+		return nil, errors.New("row has no full 64-hex manifest_sha256")
+	}
+	if stageRoot == "" {
+		return nil, errors.New("scope manifest staging is not configured")
+	}
+	rel := row.Path
+	if rel == "" || filepath.IsAbs(rel) || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) ||
+		filepath.Clean(rel) != rel {
+		return nil, errors.New("row carries an unsafe staged path")
+	}
+	root, err := os.OpenRoot(stageRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	lfi, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !lfi.Mode().IsRegular() || lfi.Size() <= 0 || lfi.Size() > sandbox.MaxScopeManifestBytes {
+		return nil, errors.New("staged file is not a manifest-sized regular file")
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	sha, err := sandbox.VerifyManifestBytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(sha, row.ManifestSHA256) {
+		return nil, errors.New("staged hash does not match the recorded manifest_sha256")
+	}
+	return sandbox.ParseCompiledManifest(raw)
+}
+
+// taskSeedTarget is one seeded target with its provenance, for the 422 body.
+type taskSeedTarget struct {
+	Source string // goal | intercept_rule | credential
+	Kind   string // intercept-rule kind when Source == "intercept_rule"
+	Value  string
+}
+
+// collectCreateTaskSeedTargets gathers the request's seeded targets in
+// deterministic order: the goal's primary host (only when the task would
+// actually seed it — company-scoped tasks do not), the whitelisted
+// intercept rules, and the credential domains. block rules are skipped: they
+// narrow what the task may touch, they never widen it.
+func collectCreateTaskSeedTargets(req *createTaskReq) []taskSeedTarget {
+	targets := make([]taskSeedTarget, 0, 1+len(req.InterceptRules)+len(req.Credentials))
+	if len(req.CompanyIDs) == 0 {
+		androidTask := strings.EqualFold(req.CoverageProfile, "android_apk")
+		if _, value, targetURL, ok := parseInitialGoalTarget(req.Goal, nil, androidTask); ok {
+			v := targetURL
+			if strings.TrimSpace(v) == "" {
+				v = value
+			}
+			targets = append(targets, taskSeedTarget{Source: "goal", Value: v})
+		}
+	}
+	for _, rule := range req.InterceptRules {
+		if rule.Action != "allow" || strings.TrimSpace(rule.Pattern) == "" {
+			continue
+		}
+		targets = append(targets, taskSeedTarget{Source: "intercept_rule", Kind: rule.Kind, Value: rule.Pattern})
+	}
+	for _, c := range req.Credentials {
+		if strings.TrimSpace(c.Domain) == "" {
+			continue
+		}
+		targets = append(targets, taskSeedTarget{Source: "credential", Value: c.Domain})
+	}
+	return targets
+}
+
+// checkTaskSeedTargetsAgainstManifest is the L3 core: the first seeded target
+// outside the bound manifest is returned as the 422 reason; nil error = every
+// seeded target is inside the manifest (or there are none to check).
+func checkTaskSeedTargetsAgainstManifest(manifest *sandbox.CompiledScopeManifest, targets []taskSeedTarget) error {
+	judge := newScopeManifestJudge(&ManifestPatterns{
+		Allow:   manifest.AllowPatterns,
+		Exclude: manifest.ExcludePatterns,
+	})
+	for _, t := range targets {
+		var in bool
+		var reason string
+		if t.Source == "intercept_rule" {
+			in, reason = judge.rulePatternInScope(t.Kind, t.Value)
+		} else {
+			in, reason = judge.targetInScope(t.Value)
+		}
+		if !in {
+			return fmt.Errorf("seeded target %q (%s) is outside the bound scope manifest: %s",
+				t.Value, t.Source, reason)
+		}
+	}
+	return nil
+}
+
+// checkCreateTaskTargetsAgainstManifest runs the L3 guard on a create request
+// against the freshly resolved bound manifest row.
+func (s *Server) checkCreateTaskTargetsAgainstManifest(req *createTaskReq, row *db.ScopeManifest) error {
+	manifest, err := stagedManifestForTargetCheck(row, s.scopeCompiler.StageRoot)
+	if err != nil {
+		// The staged artifact was just verified by resolveScopeManifestRow;
+		// failing to re-read/parse it now is a tamper-grade inconsistency and
+		// fails closed (502, same code family as the binding verifier).
+		return scopeAuthErr(http.StatusBadGateway, scopeCodeTampered,
+			"bound scope manifest could not be loaded for target validation")
+	}
+	return checkTaskSeedTargetsAgainstManifest(manifest, collectCreateTaskSeedTargets(req))
+}
+
+// taskPersistedSeedTargets loads a task's already-seeded targets from the
+// store (its goal's primary host — parsed exactly like the creation-time
+// seeding — enabled whitelisted intercept rules, credential domains) for
+// rebind validation.
+func (s *Server) taskPersistedSeedTargets(pg *db.DB, taskID int64) ([]taskSeedTarget, error) {
+	targets := make([]taskSeedTarget, 0, 3)
+	taskIDStr := strconv.FormatInt(taskID, 10)
+	if t, ok := s.m.Task(taskIDStr); ok && t != nil && strings.TrimSpace(t.Goal) != "" {
+		androidTask := strings.EqualFold(t.CoverageProfile, "android_apk")
+		if _, value, targetURL, ok := parseInitialGoalTarget(t.Goal, nil, androidTask); ok {
+			v := targetURL
+			if strings.TrimSpace(v) == "" {
+				v = value
+			}
+			targets = append(targets, taskSeedTarget{Source: "goal", Value: v})
+		}
+	}
+	rules, err := pg.Assets().ListTaskInterceptRules(taskID)
+	if err != nil {
+		return nil, err
+	}
+	for _, rule := range rules {
+		if rule.Action != "allow" || !rule.Enabled || strings.TrimSpace(rule.Pattern) == "" {
+			continue
+		}
+		targets = append(targets, taskSeedTarget{Source: "intercept_rule", Kind: rule.Kind, Value: rule.Pattern})
+	}
+	creds, err := pg.TaskCredentials(taskID)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range creds {
+		if strings.TrimSpace(c.Domain) == "" {
+			continue
+		}
+		targets = append(targets, taskSeedTarget{Source: "credential", Value: c.Domain})
+	}
+	return targets, nil
+}
+
 // scopePatchAuthority validates the optional scope fields of a metadata patch.
-// nil fields mean "leave unchanged" (patch semantics). Returns the resolved
-// patch fields to persist plus ok=false after writing the HTTP error.
-func (s *Server) scopePatchAuthority(w http.ResponseWriter, r *http.Request, req *taskScopePatchReq) (*db.TaskPatch, bool) {
+// nil fields mean "leave unchanged" (patch semantics). taskID is the task id
+// being patched (used to re-validate its persisted seeded targets against a
+// NEW binding — a rebind that orphans the task's own targets is the same
+// split-brain the creation guard rejects). Returns the resolved patch fields
+// to persist plus ok=false after writing the HTTP error.
+func (s *Server) scopePatchAuthority(w http.ResponseWriter, r *http.Request, taskID string, req *taskScopePatchReq) (*db.TaskPatch, bool) {
 	patch := &db.TaskPatch{}
 	nothing := req.ScopeManifestID == nil && req.ScopeOptOut == nil && req.ScopeOptOutReason == nil
 	if nothing {
@@ -238,6 +419,27 @@ func (s *Server) scopePatchAuthority(w http.ResponseWriter, r *http.Request, req
 		if err != nil {
 			writeScopeAuthorityErr(w, err)
 			return nil, false
+		}
+		// L3 split-brain guard on rebind: the task's persisted seeded targets
+		// must still sit inside the manifest it is being bound to.
+		if taskIDNum, parseErr := strconv.ParseInt(strings.TrimSpace(taskID), 10, 64); parseErr == nil && taskIDNum > 0 {
+			manifest, loadErr := stagedManifestForTargetCheck(row, s.scopeCompiler.StageRoot)
+			if loadErr != nil {
+				writeScopeCompileErr(w, http.StatusBadGateway, scopeCodeTampered,
+					"bound scope manifest could not be loaded for target validation")
+				return nil, false
+			}
+			targets, targetErr := s.taskPersistedSeedTargets(pg, taskIDNum)
+			if targetErr != nil {
+				writeScopeCompileErr(w, http.StatusInternalServerError, scopeCodeFailed,
+					"rebind target validation failed to load the task's seeded targets")
+				return nil, false
+			}
+			if checkErr := checkTaskSeedTargetsAgainstManifest(manifest, targets); checkErr != nil {
+				writeScopeCompileErr(w, http.StatusUnprocessableEntity, scopeCodeTargetOutside,
+					checkErr.Error())
+				return nil, false
+			}
 		}
 		patch.ScopeManifestID = &row.ID
 		return patch, true

@@ -62,7 +62,7 @@ export type CreateTaskForm = {
    * targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
    */
   targetGateMode: "auto" | "on" | "off";
-  /** Turbo mode: approvals of this task are accepted automatically; on by default. */
+  /** Turbo mode: approvals of this task are accepted automatically; off by default (P18-2 restored the explicit opt-in). */
   turbo: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
@@ -135,7 +135,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   coverageProfile: "web_api",
   interceptRules: [],
   targetGateMode: "auto",
-  turbo: true,
+  turbo: false,
   credentials: [],
   scopeManifestId: "",
   scopeOptOut: false,

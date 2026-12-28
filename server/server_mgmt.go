@@ -2386,6 +2386,15 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		PriceOutputPerM     *float64 `json:"price_output_per_m"`
 		PriceCacheReadPerM  *float64 `json:"price_cache_read_per_m"`
 		PriceCacheWritePerM *float64 `json:"price_cache_write_per_m"`
+		// Cost-governance aliases (P1/L2): input_cost_per_mtok/output_cost_per_mtok
+		// set the same per-1M rates under their explicit names; allow_zero_cost
+		// (alias local_free) is the opt-in that keeps an unpriced profile at
+		// $0.00 instead of the USD breaker's ceiling rates. Shadows again so an
+		// omitted flag keeps the stored value.
+		InputCostPerMtok  *float64 `json:"input_cost_per_mtok"`
+		OutputCostPerMtok *float64 `json:"output_cost_per_mtok"`
+		AllowZeroCost     *bool    `json:"allow_zero_cost"`
+		LocalFree         *bool    `json:"local_free"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
@@ -2497,6 +2506,29 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	price(body.PriceOutputPerM, &p.PriceOutputPerM, old.PriceOutputPerM)
 	price(body.PriceCacheReadPerM, &p.PriceCacheReadPerM, old.PriceCacheReadPerM)
 	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
+	// Explicit per-1M pricing aliases (input_cost_per_mtok / output_cost_per_mtok):
+	// when present they set the same underlying rates (an explicit alias beats an
+	// omitted canonical field, and wins over a simultaneously present canonical
+	// one so there is exactly one source of truth per save).
+	if body.InputCostPerMtok != nil {
+		p.PriceInputPerM = max(*body.InputCostPerMtok, 0)
+	}
+	if body.OutputCostPerMtok != nil {
+		p.PriceOutputPerM = max(*body.OutputCostPerMtok, 0)
+	}
+	// Zero-cost opt-in (allow_zero_cost / local_free): either alias set wins;
+	// an omitted pair keeps the stored value; a fresh profile defaults to the
+	// fail-closed false.
+	switch {
+	case body.AllowZeroCost != nil:
+		p.AllowZeroCost = *body.AllowZeroCost
+	case body.LocalFree != nil:
+		p.AllowZeroCost = *body.LocalFree
+	case stored != nil:
+		p.AllowZeroCost = stored.AllowZeroCost
+	default:
+		p.AllowZeroCost = false
+	}
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}

@@ -355,7 +355,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
 			var callerID int64
-			turbo := true
+			// P18-2: spawned subtasks start approval-gated like every other
+			// task. The calling task can pass Turbo explicitly through the
+			// intercept scope (Turbo() below), but absence no longer defaults
+			// to auto-accept.
+			turbo := false
 			if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
 				if scope.Turbo != nil {
 					turbo = scope.Turbo()
