@@ -24,6 +24,30 @@ type workerExemptionsKey struct{}
 
 type runtimeEgressKey struct{}
 
+// ownProxyHopKey marks a dial the sandbox scope dialer itself makes to the
+// task's own PEP-chaining proxy endpoint (sandbox.PanelPEPProxyURL). Only
+// agent/sandbox.go's PEP dial path sets it, for the one address the runner
+// reported for the dial's own task — a tool argument can never name a host
+// that lands here, and asset block rules still run before any exemption.
+type ownProxyHopKey struct{}
+
+// WithOwnProxyHop marks one dial as a connection to the dial's own task
+// PEP-chaining endpoint. Only the sandbox scope dialer sets this on the
+// endpoint the runner reported for the same task; it lets the target gate
+// apply the task's own-proxy exemptions (name and recorded addresses at the
+// proxy ports) to that connection, exactly as it does for a worker command
+// naming the task proxy. It never widens any other target.
+func WithOwnProxyHop(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownProxyHopKey{}, true)
+}
+
+// OwnProxyHop reports whether ctx marks a dial to the task's own PEP-chaining
+// proxy endpoint.
+func OwnProxyHop(ctx context.Context) bool {
+	on, _ := ctx.Value(ownProxyHopKey{}).(bool)
+	return on
+}
+
 // WithRuntimeEgress marks mandatory sandbox execution. Only trusted context
 // setup may set this; tool arguments cannot opt out of the target gate. It
 // applies to Bash and py_exec preflight and rendered command/script handlers,
@@ -190,13 +214,24 @@ func ownProxyExemptions(ctx context.Context, ref db.TargetScopeRef) []string {
 	if !enabled || ref.TaskID <= 0 {
 		return nil
 	}
-	hosts := []string{sandbox.ProxyName(strconv.FormatInt(ref.TaskID, 10))}
+	taskID := strconv.FormatInt(ref.TaskID, 10)
+	hosts := []string{sandbox.ProxyName(taskID)}
 	if lookup, _ := ctx.Value(ownProxyHostsKey{}).(func(int64) []string); lookup != nil {
 		hosts = append(hosts, lookup(ref.TaskID)...)
 	}
 	keys := make([]string, 0, 2*len(hosts))
 	for _, h := range hosts {
 		keys = append(keys, db.TargetKey(h, sandbox.DefaultProxyPort), db.TargetKey(h, sandbox.DefaultSocksPort))
+	}
+	// The task's PEP-chaining endpoint (L1/P18-1): the HTTP proxy the runner
+	// reported for this task, whose upstream chain is the task's PEP. A dial
+	// the sandbox scope dialer makes to it (OwnProxyHop) is infrastructure,
+	// not a target; the key covers exactly the reported endpoint and nothing
+	// else, and is read at check time so a new binding applies at once.
+	if hop := sandbox.PanelPEPProxyURL(taskID); hop != "" {
+		if host, port, ok := sandbox.ParseHTTPProxyHostPort(hop); ok {
+			keys = append(keys, db.TargetKey(host, port))
+		}
 	}
 	return keys
 }

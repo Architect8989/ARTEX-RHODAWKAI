@@ -310,6 +310,62 @@ func ValidateExecRequest(req *ExecRequest) error {
 // never split. The panel builds scope from free-text fields, so one odd entry
 // must not fail every command: a narrower scope fails closed at the
 // deny-by-default proxy.
+// ValidateEnsureRequest validates an EnsureRequest with the same scope,
+// deny-rule, sealed-manifest and capture rules as ValidateExecRequest: a
+// sandbox provisioned by /ensure enforces exactly the policy a command exec
+// would have been refused or allowed under. There is no argv to check:
+// nothing runs in response to this request.
+func ValidateEnsureRequest(req *EnsureRequest) error {
+	if req == nil {
+		return fmt.Errorf("%w: missing request body", ErrBadRequest)
+	}
+	if len(req.ScopeDomains) > MaxScopeEntries || len(req.ScopeCIDRs) > MaxScopeEntries {
+		return fmt.Errorf("%w: more than %d scope entries", ErrBadRequest, MaxScopeEntries)
+	}
+	// Dropped (non-canonical) scope entries are not reported anywhere for
+	// ensure: the narrowed allowlist that stays is fail-closed by design.
+	req.ScopeDomains, _ = filterScope(req.ScopeDomains, canonScopeDomain)
+	req.ScopeCIDRs, _ = filterScope(req.ScopeCIDRs, canonScopeCIDR)
+	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
+		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
+	}
+	if len(req.DenyRules) > MaxDenyRules {
+		return fmt.Errorf("%w: at most %d deny rules are allowed (got %d)", ErrBadRequest, MaxDenyRules, len(req.DenyRules))
+	}
+	for i, r := range req.DenyRules {
+		if _, err := parseDenyRule(r); err != nil {
+			return fmt.Errorf("%w: deny_rules[%d]: %v", ErrBadRequest, i, err)
+		}
+	}
+	if len(req.DenyRules) > 0 {
+		raw, err := json.Marshal(req.DenyRules)
+		if err != nil {
+			return fmt.Errorf("%w: deny_rules could not be serialized: %v", ErrBadRequest, err)
+		}
+		if n := len("ARTEX_DENY_RULES=") + len(raw); n > MaxDenyEnvBytes {
+			return fmt.Errorf("%w: deny_rules serialize to %d bytes; ARTEX_DENY_RULES must stay below %d bytes (Linux MAX_ARG_STRLEN)", ErrBadRequest, n, MaxDenyEnvBytes)
+		}
+	}
+	// PR9: the same structural manifest checks as ValidateExecRequest —
+	// bytes and digest together, 64-hex, size-bounded. The bytes are
+	// verified (fail closed) by stageTaskPEPManifest during provisioning.
+	if len(req.ScopeManifestBytes) > 0 || req.ScopeManifestSHA256 != "" {
+		if len(req.ScopeManifestBytes) == 0 {
+			return fmt.Errorf("%w: scope_manifest_sha256 without scope_manifest_bytes", ErrBadRequest)
+		}
+		if len(req.ScopeManifestSHA256) != 64 {
+			return fmt.Errorf("%w: scope_manifest_sha256 must be a full 64-character hex digest", ErrBadRequest)
+		}
+		if _, err := hex.DecodeString(strings.ToLower(req.ScopeManifestSHA256)); err != nil {
+			return fmt.Errorf("%w: scope_manifest_sha256 is not valid hex", ErrBadRequest)
+		}
+		if len(req.ScopeManifestBytes) > MaxScopeManifestBytes {
+			return fmt.Errorf("%w: scope_manifest_bytes exceeds %d bytes", ErrBadRequest, MaxScopeManifestBytes)
+		}
+	}
+	return validateCapture(req.Capture)
+}
+
 func filterScope(entries []string, canon func(string) (string, bool)) (kept, dropped []string) {
 	kept = make([]string, 0, len(entries))
 	for _, e := range entries {

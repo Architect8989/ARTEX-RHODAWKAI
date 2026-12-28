@@ -359,9 +359,15 @@ def _build_hermetic_engine(overlay_overrides: dict | None = None,
     )
     tmp = _mkdtemp_tracked("rhodawk-chaos-")
     manifest_path = manifest.save(Path(tmp) / "compiled_scope.json")
+    # S3: the harness deliberately exercises the read-only passive-intel
+    # plane (vectors 101-105 + control P7), so it OPTS IN explicitly. Default
+    # deployments keep passive_intel_enabled=False: the plane is closed and
+    # every third-party intel host is refused like any other out-of-scope
+    # host (see passive_intel_test.py for the default-off suite).
     config = ProxyConfig(manifest_path=manifest_path,
                          audit_log_path=Path(tmp) / "audit" /
-                         "audit_chain.jsonl")
+                         "audit_chain.jsonl",
+                         passive_intel_enabled=True)
     # v2.1.4 Bug #16: the fixture exclusion carries an intentional /path
     # constraint — silence the expected construction warning for the INTERNAL
     # fixture only (operator manifests keep warning).

@@ -189,6 +189,19 @@ func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (Exec
 	return out, err
 }
 
+// Ensure calls POST /v1/tasks/{id}/ensure: provisioning without a command
+// (the cold-start path of panel-side PEP routing). Idempotent — an unchanged
+// scope reuses the running sandbox — and safe to retry on dial failures, so
+// doJSON's retry rules apply unchanged.
+func (c *Client) Ensure(ctx context.Context, taskID string, req EnsureRequest) (ExecResponse, error) {
+	if err := ValidateTaskID(taskID); err != nil {
+		return ExecResponse{}, err
+	}
+	var out ExecResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/ensure", req, &out)
+	return out, err
+}
+
 // CancelExec calls POST /v1/tasks/{id}/exec/{exec_id}/cancel.
 func (c *Client) CancelExec(ctx context.Context, taskID, execID string) error {
 	if err := ValidateTaskID(taskID); err != nil {

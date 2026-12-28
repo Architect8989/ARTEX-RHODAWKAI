@@ -49,6 +49,36 @@ func TestShippedSkillsParseCleanly(t *testing.T) {
 	}
 }
 
+// S2: skills/recon-toolbox/SKILL.md must describe the toolchain the worker
+// image actually ships (subfinder, httpx, katana, rg, nmap/artex-nmap, curl,
+// dig, /opt/wordlists) and must NEVER name a tool that does not exist in the
+// repository — a phantom reference (reconftw) sends the agent looking for a
+// binary that is not there and invents workflows the PEP cannot audit.
+func TestReconToolboxSkillMatchesWorkerToolchain(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "skills", "recon-toolbox", "SKILL.md"))
+	if err != nil {
+		t.Skipf("no shipped recon-toolbox skill: %v", err)
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "reconftw") {
+		t.Error("recon-toolbox SKILL.md still references reconftw, which does not exist in this repository")
+	}
+	for _, tool := range []string{"subfinder", "httpx", "katana", "rg", "nmap", "curl", "dig", "/opt/wordlists"} {
+		if !strings.Contains(lower, tool) {
+			t.Errorf("recon-toolbox SKILL.md does not mention the shipped tool %q", tool)
+		}
+	}
+	// The PEP passive-intel discipline (S3) is part of the skill contract:
+	// third-party recon sources are only reachable through the opt-in,
+	// audit-logged allowlist profile — never by bypassing the PEP planes.
+	for _, phrase := range []string{"passive-intel allowlist", "rhodawk_pep_passive_intel"} {
+		if !strings.Contains(lower, phrase) {
+			t.Errorf("recon-toolbox SKILL.md does not document the passive-intel opt-in (%q)", phrase)
+		}
+	}
+}
+
 // The bbot skill must treat every event as untrusted data and route events by
 // scope_distance (#124): only in-scope events reach insert_assets, out-of-scope
 // ones stay third-party intel facts, and FINDING text is a lead.

@@ -233,7 +233,8 @@ class ProxyPolicyEngine:
     def __init__(self, config: ProxyConfig,
                  overlay: ProxyPolicyOverlay | None = None,
                  allow_doc_ranges: bool = False,
-                 resolver=None):
+                 resolver=None,
+                 passive_intel_enabled: bool | None = None):
         # ── Manifest integrity enforcement (fail closed at init) ────────
         self.manifest = CompiledScopeManifest.load(
             str(config.manifest_path), require_valid_hash=True)
@@ -299,9 +300,22 @@ class ProxyPolicyEngine:
         self._bucket_lock = threading.Lock()
 
         # ── v2.2.0 3-Plane sets (Plane 1b / 2 / 3) ──────────────────────
-        # Effective passive-intel allowlist: the curated preset (or the
-        # operator's explicit replacement) plus overlay additions. Never
-        # widened by an environment variable — the manifest/overlay only.
+        # Master switch for the read-only passive-intel allowlist (S3): OFF
+        # unless the deployment explicitly opted in — ProxyConfig
+        # (passive_intel_enabled, default False, wired from
+        # $RHODAWK_PEP_PASSIVE_INTEL) AND the operator overlay
+        # (allow_passive_intel). Opt-in only, never env-widened: with the
+        # switch off, every third-party intel host is refused exactly like
+        # any other out-of-scope host — the fail-closed default.
+        if passive_intel_enabled is None:
+            passive_intel_enabled = bool(
+                getattr(config, "passive_intel_enabled", False))
+        self.passive_intel_effective: bool = (
+            bool(passive_intel_enabled) and self.overlay.allow_passive_intel)
+        # The allowlist contents: the curated preset (or the operator's
+        # explicit replacement) plus overlay additions. Exact hosts, no
+        # wildcard entries. Never widened by an environment variable — the
+        # manifest/overlay only.
         if self.overlay.allow_passive_intel:
             preset = (self.overlay.replace_passive_intel_hosts
                       if self.overlay.replace_passive_intel_hosts is not None
@@ -408,14 +422,18 @@ class ProxyPolicyEngine:
                           allow_connect_planes: bool = False) -> PolicyDecision:
         """Gates 1→2→3→4→6 for a target (used by CONNECT and redirects).
 
-        v2.3.3 follow-up 2: ``allow_connect_planes=True`` — set ONLY by
-        :meth:`evaluate_connect` — additionally exempts the read-only
-        recon planes (passive-CDN hosts, Plane 1b passive-intel hosts,
-        Plane 1b/3c collab hosts) from the Gate 4 allowlist rejection.
-        Without it every HTTPS passive-intel call died AT the CONNECT
-        tunnel (``CONNECT crt.sh:443`` → ``HOST_NOT_IN_ALLOWLIST``) before
-        Gate 3b could enforce its read-only rules on the decrypted request.
-        Invariants:
+        v2.3.3 follow-up 2 (S3-tightened): ``allow_connect_planes=True`` —
+        set ONLY by :meth:`evaluate_connect` — additionally exempts the
+        read-only recon planes (passive-CDN hosts, Plane 1b passive-intel
+        hosts, Plane 1b/3c collab hosts) from the Gate 4 allowlist rejection.
+        Without it every HTTPS passive-intel call died AT the CONNECT tunnel
+        (``CONNECT crt.sh:443`` → ``HOST_NOT_IN_ALLOWLIST``) before Gate 3b
+        could enforce its read-only rules on the decrypted request.
+        Passive-intel hosts are exempt on :443 ONLY
+        (``PASSIVE_INTEL_CONNECT_PORT_FORBIDDEN`` otherwise), only while the
+        deployment opted in (``passive_intel_effective``), and the exemption
+        never reaches Plane 3 (``evaluate_l4_connect`` stays
+        target-manifest-only). Invariants:
           * Gate 1 (exclusions) already returned above — an EXCLUDED host
             can never ride the passive-intel/collab exemption;
           * redirects call with ``allow_connect_planes=False`` — an in-scope
@@ -441,6 +459,14 @@ class ProxyPolicyEngine:
         if not connect_exempt and allow_connect_planes:
             pi_rule = self._passive_intel_match(ctx.host)
             if pi_rule:
+                # S3: TLS CONNECT to a passive-intel host is allowed on :443
+                # ONLY (read-only HTTPS CT/DNS recon). Any other port is
+                # refused before the tunnel exists.
+                if int(ctx.port or 0) != 443:
+                    return PolicyDecision.block(
+                        f"PASSIVE_INTEL_CONNECT_PORT_FORBIDDEN:{ctx.port}",
+                        extra={"category": "passive_intel",
+                               "matched_rule": pi_rule})
                 connect_exempt = True
                 connect_extra = {"category": "passive_intel",
                                  "matched_rule": pi_rule}
@@ -488,7 +514,7 @@ class ProxyPolicyEngine:
         return None
 
     def _passive_intel_match(self, host: str) -> str | None:
-        if not self.overlay.allow_passive_intel:
+        if not self.passive_intel_effective:
             return None
         return self._host_matches(host, self.passive_intel_hosts_all)
 
@@ -582,17 +608,13 @@ class ProxyPolicyEngine:
                 f"EXPLICIT_SCOPE_EXCLUSION:{host}",
                 extra={**plane_extra, "matched_rule": excl})
         # Cheap allowlist-class checks BEFORE any DNS resolution.
-        pi_rule = self._passive_intel_match(host)
+        # S3: Plane 3 (SOCKS5) stays strictly target-manifest-only. The
+        # passive-intel allowlist NEVER widens the SOCKS5 plane: a host that
+        # is only passive-intel falls through to the manifest allowlist gate
+        # below and is refused (HOST_NOT_IN_ALLOWLIST) unless the manifest
+        # itself allows it. Collab hosts keep their explicit L4 treatment.
         col_rule = self._collab_match(host)
-        if pi_rule:
-            allowed_ports = set(_L4_WEB_PORTS) | set(
-                self.overlay.passive_intel_l4_extra_ports)
-            if port not in allowed_ports:
-                return PolicyDecision.block(
-                    f"PASSIVE_INTEL_L4_PORT_FORBIDDEN:{port}",
-                    extra={**plane_extra, "category": "passive_intel",
-                           "matched_rule": pi_rule})
-        elif col_rule:
+        if col_rule:
             if port not in _L4_WEB_PORTS:
                 return PolicyDecision.block(
                     f"COLLAB_L4_PORT_FORBIDDEN:{port}",
@@ -709,8 +731,11 @@ class ProxyPolicyEngine:
                         extra={"category": "passive_intel"})
                 # NO mandatory-header stamping: X-Bug-Bounty never leaks to
                 # third-party OSINT APIs (inject_headers stays empty).
+                # S3: the allow reason IS the audit tag — every allowed
+                # passive-intel request lands in audit_chain.jsonl with the
+                # explicit ALLOW_PASSIVE_INTEL reason.
                 return PolicyDecision.allow(
-                    "PASSIVE_INTEL_READ_OK",
+                    "ALLOW_PASSIVE_INTEL",
                     pinned_ip=dns_res.pinned_ip,
                     cname_chain=list(dns_res.cname_chain),
                     extra={"category": "passive_intel",

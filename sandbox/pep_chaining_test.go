@@ -432,3 +432,136 @@ func TestNewUpstreamChainFailClosed(t *testing.T) {
 		t.Fatal("transport must not set a CA pool when no CA file is configured")
 	}
 }
+
+// TestPanelDirectLegNoCaptureBounce (Bug fix regression): with traffic
+// capture on, the endpoint the runner reports for the panel
+// (PEPPanelProxyURL / ExecResponse.PEPProxyURL) is the DIRECT leg (:3129),
+// never the :3128 capture entry. A panel-side dial through the direct leg is
+// allowed by the policy once, chained into the PEP once, and NEVER forwarded
+// to the recording proxy (which the panel's own fetches already run inside —
+// dialing :3128 would bounce the traffic back into it: double capture, nested
+// MITM). The worker path through the :3128 capture entry keeps its single
+// recording hop into the same direct leg.
+func TestPanelDirectLegNoCaptureBounce(t *testing.T) {
+	pol, _ := pepChainingPolicy(t, "allowed.test")
+	backend := rawHTTPBackend(t, "HTTP/1.1 200 OK", "X-Mock-PEP: tunnel", "tunnel-body")
+	mock := &mockPEPUpstream{backend: backend}
+	mockSrv := httptest.NewServer(mock)
+	t.Cleanup(mockSrv.Close)
+	uc, err := NewUpstreamChain("http://"+mockSrv.Listener.Addr().String(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serve := func(h http.Handler) string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		return ln.Addr().String()
+	}
+
+	// The direct leg exactly as cmd/artex-egress-proxy wires it: same
+	// policy, upstream chain into the PEP, FromRecorder set.
+	direct := NewEgressProxy(pol)
+	direct.LogPrefix = "capture-"
+	direct.Upstream = uc
+	direct.FromRecorder = true
+	directAddr := serve(direct)
+
+	rec := &fakeRecorder{t: t, direct: directAddr}
+	recAddr := serve(rec)
+
+	_, directPortStr, _ := net.SplitHostPort(directAddr)
+	directPort, _ := strconv.Atoi(directPortStr)
+	leg1 := NewEgressProxy(pol)
+	leg1.Capture = &CaptureChain{Upstream: recAddr, DirectPort: directPort, Token: testCaptureToken}
+	leg1Addr := serve(leg1)
+
+	pepConnects := func() int {
+		n := 0
+		for _, seen := range mock.seen {
+			if strings.HasPrefix(seen, "CONNECT allowed.test") {
+				n++
+			}
+		}
+		return n
+	}
+	recRequests := func() []string {
+		seen, _ := rec.requests()
+		return seen
+	}
+
+	// Panel-side plain HTTP through the direct leg: allowed by the policy,
+	// chained into the PEP, and the recording proxy is never contacted.
+	pu, _ := url.Parse("http://" + directAddr)
+	panel := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}, Timeout: 10 * time.Second}
+	resp, err := panel.Get("http://allowed.test/hello")
+	if err != nil {
+		t.Fatalf("panel direct-leg request: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Mock-PEP") != "allow" || string(body) != "pep-allowed-body" {
+		t.Fatalf("panel direct-leg response did not exit through the PEP: status=%d header=%q body=%q", resp.StatusCode, resp.Header.Get("X-Mock-PEP"), body)
+	}
+	if seen := recRequests(); len(seen) != 0 {
+		t.Fatalf("the panel dial bounced into the recording proxy: %q", seen)
+	}
+
+	// Panel-side CONNECT through the direct leg: one tunnel, one PEP hop.
+	conn, err := net.Dial("tcp", directAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = io.WriteString(conn, "CONNECT allowed.test:443 HTTP/1.1\r\nHost: allowed.test:443\r\n\r\n")
+	br := bufio.NewReader(conn)
+	resp2, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil || resp2.StatusCode != http.StatusOK {
+		t.Fatalf("panel direct-leg CONNECT: status=%v err=%v", resp2, err)
+	}
+	_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: allowed.test\r\n\r\n")
+	answer, _ := io.ReadAll(br)
+	if !strings.Contains(string(answer), "X-Mock-PEP: tunnel") || !strings.Contains(string(answer), "tunnel-body") {
+		t.Fatalf("panel direct-leg tunnel did not exit through the PEP: %q", answer)
+	}
+	if seen := recRequests(); len(seen) != 0 {
+		t.Fatalf("the panel CONNECT bounced into the recording proxy: %q", seen)
+	}
+	if n := pepConnects(); n != 1 {
+		t.Fatalf("the mock PEP saw %d CONNECT hops, want exactly 1 (panel CONNECT only)", n)
+	}
+
+	// Worker path through the :3128 capture entry: recorder -> direct leg
+	// -> PEP. The recording hop happens exactly once, and the tunnel still
+	// exits through the PEP.
+	conn2, err := net.Dial("tcp", leg1Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn2.Close()
+	_ = conn2.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = io.WriteString(conn2, "CONNECT allowed.test:443 HTTP/1.1\r\nHost: allowed.test:443\r\n\r\n")
+	br2 := bufio.NewReader(conn2)
+	resp3, err := http.ReadResponse(br2, &http.Request{Method: http.MethodConnect})
+	if err != nil || resp3.StatusCode != http.StatusOK {
+		t.Fatalf("worker capture-chain CONNECT: status=%v err=%v", resp3, err)
+	}
+	_, _ = io.WriteString(conn2, "GET / HTTP/1.1\r\nHost: allowed.test\r\n\r\n")
+	answer2, _ := io.ReadAll(br2)
+	if !strings.Contains(string(answer2), "X-Mock-PEP: tunnel") {
+		t.Fatalf("worker capture-chain tunnel did not exit through the PEP: %q", answer2)
+	}
+	seen, _ := rec.requests()
+	if len(seen) != 1 || !strings.HasPrefix(seen[0], "CONNECT allowed.test:443") {
+		t.Fatalf("recording proxy requests = %q, want exactly the one worker CONNECT hop", seen)
+	}
+	if n := pepConnects(); n != 2 {
+		t.Fatalf("the mock PEP saw %d CONNECT hops total, want exactly 2 (panel + worker)", n)
+	}
+}

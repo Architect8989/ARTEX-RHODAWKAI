@@ -78,6 +78,16 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// PEPProxyURL (L1) is the per-task PEP-chaining HTTP proxy endpoint the
+	// runner reported (ExecResponse.PEPProxyURL; PEPPanelProxyURL in the Docker
+	// topology): the panel-reachable proxy whose upstream chain is exclusively
+	// artex-pep-<task>:8080, so panel-side tool traffic (WebFetch, wire tools,
+	// cve_lookup, custom http tools) is enforced and audited by the task's PEP
+	// exactly like worker traffic. Non-empty, it is recorded for the task at
+	// run-context attach time; the exec responses keep it fresh mid-run. While
+	// PEP mode is enabled and the task carries no endpoint, those dialers fail
+	// closed (PEP_REQUIRED_UNAVAILABLE) — never a direct dial.
+	PEPProxyURL string
 	// ScopeManifestBytes/ScopeManifestSHA256 (PR9): when the task is bound to
 	// a compiled manifest (scope_manifests), the panel loads the staged file
 	// via os.Root containment, re-verifies its SHA-256 against the database
@@ -124,6 +134,14 @@ func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Contex
 		ctx = intercept.WithRuntimeEgress(ctx)
 		recordSandboxProxyName(info.TaskID, sandbox.ProxyName(info.TaskID))
 		ctx = intercept.WithOwnProxyHosts(ctx, sandboxProxyHosts)
+		// L1: a run info that pins the task's PEP-chaining endpoint arms the
+		// panel-side PEP routing for the task before the first exec response
+		// arrives. Only a non-empty endpoint records here — a later run context
+		// built before the first exec must not erase a binding the runner
+		// already reported.
+		if info.PEPProxyURL != "" {
+			sandbox.RecordPanelPEPProxy(info.TaskID, info.PEPProxyURL)
+		}
 	}
 	return context.WithValue(ctx, sandboxCtxKey{}, info)
 }
@@ -256,6 +274,13 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
 		recordSandboxProxy(info.TaskID, resp.ProxyRevision, resp.ProxyHosts...)
+		// L1/P18-1: keep the task's PEP-chaining endpoint and the runner's PEP
+		// mode fresh, so the panel-side dialers route through the PEP chain (or
+		// fail closed while no endpoint is bound) from the next call on.
+		sandbox.RecordPanelPEPProxy(info.TaskID, resp.PEPProxyURL)
+		if resp.PEPEnabled {
+			sandbox.SetPEPModeEnabled(true)
+		}
 	}
 	// A run deadline or task cancellation says nothing about runner health.
 	// Keep this guard even for runner implementations that wrap cancellation.
@@ -809,6 +834,24 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port <= 0 || port > 65535 {
 			return nil, fmt.Errorf("sandbox %s blocked invalid port %q", label, portStr)
+		}
+		// L1: PEP containment for panel-side tool egress. With a bound
+		// PEP-chaining endpoint the connection is opened through it (the PEP
+		// re-resolves the name through its own DNS guard and enforces the sealed
+		// manifest against it); with PEP mode active and no endpoint the dial
+		// fails closed. PEP mode off: unchanged direct path below.
+		pepURL, handled, pepErr := pepDialRouting(ctx, policy.TaskID)
+		if handled {
+			if pepErr != nil {
+				return nil, fmt.Errorf("sandbox %s blocked: %w", label, pepErr)
+			}
+			// Panel-side scope check stays in front (defense in depth, and the
+			// DNS pin the redirect machinery reads): the PEP is authoritative and
+			// re-checks the name it receives against its sealed manifest.
+			if _, perr := policy.ResolveAndCheck(ctx, host); perr != nil {
+				return nil, fmt.Errorf("sandbox %s blocked: %w", label, perr)
+			}
+			return dialPEPChained(ctx, baseDial, pepURL, network, host, port)
 		}
 		pinnedIP, err := policy.ResolveAndCheck(ctx, host)
 		if err != nil {

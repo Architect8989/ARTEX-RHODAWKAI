@@ -114,6 +114,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// The direct leg (:3129, DefaultCaptureDirectPort) is the panel-facing
+	// direct-to-PEP entry whenever upstream chaining is configured: the
+	// panel routes its own tool traffic (WebFetch, wire tools) through the
+	// endpoint sandbox.PEPPanelProxyURL reports (ExecResponse.PEPProxyURL),
+	// which is this leg — NEVER the :3128 capture entry, whose allowed hops
+	// are forwarded to the recording proxy the panel's own fetches already
+	// run inside. A plain panel CONNECT or plain-HTTP request here is
+	// checked against the same policy and chained into the PEP; no capture
+	// token is involved and no target hop bypasses the PEP.
+	directStarted := false
 	// Traffic capture: the HTTP proxy hands allowed requests to the recording
 	// proxy, which sends them back through the direct leg. The direct leg is
 	// the same policy without the chain (sandbox.CaptureChain).
@@ -139,7 +149,25 @@ func main() {
 				log.Fatalf("[egress-proxy] capture direct leg failed: %v", err)
 			}
 		}()
+		directStarted = true
 		log.Printf("[egress-proxy] task=%s traffic capture via %s, direct leg %s", taskID, upstream, directAddr)
+	}
+	if !directStarted && proxy.Upstream != nil {
+		// PEP mode without traffic capture: the direct leg is still the
+		// panel's only PEP-enforced entry, so it starts exactly as in
+		// the capture case (same port, same policy, same upstream chain).
+		directPort := envInt("ARTEX_CAPTURE_DIRECT_PORT", sandbox.DefaultCaptureDirectPort)
+		direct := sandbox.NewEgressProxy(policy)
+		direct.LogPrefix = "capture-"
+		direct.Upstream = proxy.Upstream
+		direct.FromRecorder = true
+		directAddr := fmt.Sprintf(":%d", directPort)
+		go func() {
+			if err := direct.ListenAndServe(ctx, directAddr, ""); err != nil {
+				log.Fatalf("[egress-proxy] panel direct-to-PEP leg failed: %v", err)
+			}
+		}()
+		log.Printf("[egress-proxy] task=%s panel direct-to-PEP leg on %s (no capture chain)", taskID, directAddr)
 	}
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)

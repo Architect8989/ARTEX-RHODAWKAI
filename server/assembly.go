@@ -15,6 +15,7 @@ import (
 	"github.com/Rhodawk-AI/platform/agent"
 	"github.com/Rhodawk-AI/platform/db"
 	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Rhodawk-AI/platform/sandbox"
 	"github.com/Rhodawk-AI/platform/traffic"
 )
 
@@ -138,7 +139,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				dial, shared := m, false
 				if browser != nil && isSharedBrowserMCP(m) {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
-						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
+						// S5: in PEP mode the shared browser is refused outright (a
+						// panel-hosted Chromium has no PEP-contained egress path), and
+						// otherwise the pre-PEP gate still applies.
+						if sandbox.PEPModeEnabled() {
+							log.Printf("[sandbox] skipping shared browser MCP %q (PEP mode is active: panel browser egress cannot be PEP-contained)", m.Name)
+						} else {
+							log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
+						}
 						continue
 					}
 					var revoke func()
@@ -627,10 +635,16 @@ func jsonStrMap(raw json.RawMessage) map[string]string {
 	return out
 }
 
-// sharedBrowserAllowedInSandbox requires either the task's target gate to be
-// enabled or an explicit proxy to be configured on the browser/panel before
-// attaching the opt-in panel-hosted shared browser in ARTEX_SANDBOX=required mode.
+// sharedBrowserAllowedInSandbox refuses the opt-in panel-hosted shared browser
+// in ARTEX_SANDBOX=required mode: PEP mode is a hard no (S5, fail closed — the
+// browser's egress cannot be routed through the task's PEP chain, so attaching
+// it would hand the agent a direct, uncontained egress path), and otherwise
+// either the task's target gate must be enabled or an explicit proxy must be
+// configured on the browser/panel.
 func sharedBrowserAllowedInSandbox(ctx context.Context, m *db.MCPServer) bool {
+	if sandbox.PEPModeEnabled() {
+		return false
+	}
 	if scope, ok := intercept.TargetScopeFromContext(ctx); ok && scope.Enabled != nil && scope.Enabled() {
 		return true
 	}

@@ -439,9 +439,25 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 		if pol == nil {
 			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
 		}
+		// P18-1: PEP containment for panel-side wire tools. RawHTTP, RaceHTTP,
+		// AuthMatrix, batch_probe, verify_sqli, verify_timing, WAF differential
+		// and desync probes all dial through here; in PEP mode every connection
+		// is opened through the task's PEP-chaining endpoint (HTTP CONNECT) so
+		// PEP Plane 1 enforces the sealed manifest, the destructive-verb rules
+		// and the audit chain on exactly this traffic. With PEP mode active and
+		// no bound endpoint the dial fails closed — zero direct egress_net dials.
+		pepURL, handled, pepErr := pepDialRouting(dctx, pol.TaskID)
+		if handled && pepErr != nil {
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, pepErr))
+		}
 		pinned, err := pol.Check(dctx, host, port, strings.ToLower(toolName))
 		if err != nil {
 			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
+		}
+		if handled {
+			// The CONNECT carries the ORIGINAL host name: the PEP's DNS guard
+			// (Plane 2) resolves and pins it, and the sealed manifest decides.
+			return dialPEPChained(dctx, intercept.PinnedDialer(toolName, scoped), pepURL, network, host, port)
 		}
 		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
 		return gateDial(dctx, network, net.JoinHostPort(pinned.String(), strconv.Itoa(port)))
