@@ -145,7 +145,8 @@ class ScopeEnforcementAddon:
                 config.audit_log_path,
                 manifest_sha256=engine.manifest.manifest_sha256,
                 program_handle=engine.manifest.program_handle,
-                fsync=config.fsync_audit)
+                fsync=config.fsync_audit,
+                manifest_file_sha256=getattr(engine.manifest, "manifest_file_sha256", ""))
         except Exception as exc:
             _fatal(f"audit chain init failed at {config.audit_log_path}: "
                    f"{exc} (fail-closed)")

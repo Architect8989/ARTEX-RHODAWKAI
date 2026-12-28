@@ -230,10 +230,16 @@ class AuditChainWriter:
     single-writer thread lock."""
 
     def __init__(self, path, manifest_sha256: str = "",
-                 program_handle: str = "", fsync: bool = True):
+                 program_handle: str = "", fsync: bool = True,
+                 manifest_file_sha256: str = ""):
         self.path = Path(str(path)).expanduser()
         self.manifest_sha256 = str(manifest_sha256)
         self.program_handle = str(program_handle)
+        # L5: the raw staged file's byte hash, when the caller loaded the
+        # manifest from disk (CompiledScopeManifest.load exposes it). The
+        # canonical manifest_sha256 stays the chain's identity; this second
+        # field is diagnostics for "which exact staged bytes enforced it".
+        self.manifest_file_sha256 = str(manifest_file_sha256)
         self.fsync = bool(fsync)
         self._lock = threading.Lock()
         self._seq = 0
@@ -285,6 +291,7 @@ class AuditChainWriter:
             "seq": self._seq + 1,
             "ts": time.time(),
             "manifest_sha256": self.manifest_sha256,
+            "manifest_file_sha256": self.manifest_file_sha256,
             "program_handle": self.program_handle,
             "decision": decision,
             "reason": str(reason or "")[:512],

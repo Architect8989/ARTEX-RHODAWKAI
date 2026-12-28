@@ -112,7 +112,8 @@ class Supervisor:
                 self.config.audit_log_path,
                 manifest_sha256=self.engine.manifest.manifest_sha256,
                 program_handle=self.engine.manifest.program_handle,
-                fsync=self.config.fsync_audit)
+                fsync=self.config.fsync_audit,
+                manifest_file_sha256=getattr(self.engine.manifest, "manifest_file_sha256", ""))
         except Exception as exc:
             raise BootFailure(f"audit chain init failed at "
                               f"{self.config.audit_log_path}: {exc}") from exc

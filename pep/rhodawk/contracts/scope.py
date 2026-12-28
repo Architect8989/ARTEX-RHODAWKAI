@@ -198,8 +198,22 @@ class CompiledScopeManifest:
         Raises ``ValueError`` when the stored ``manifest_sha256`` does not
         match the stored content (tamper detection) and
         ``require_valid_hash=True`` (the default).
+
+        L5 unification: the loaded instance's ``manifest_sha256`` is ALSO
+        required to equal the file's stored hash. Construction normalizes the
+        content (sort/dedupe, denylist wins) and re-hashes it; when that
+        re-hash differs from the stored hash the file was NOT written in
+        canonical form, and trusting it would make the PEP's audit_chain.jsonl
+        ``manifest_sha256`` diverge from the ``scope_manifests.manifest_sha256``
+        the platform recorded (Go's canonicalizer covers the file content as
+        staged). Such a file fails closed instead.
+
+        The raw staged file's own byte hash is exposed (non-field) as
+        ``manifest_file_sha256`` for diagnostics and the audit ledger's
+        optional second hash — it never enters the canonical payload.
         """
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        file_bytes = Path(path).read_bytes()
+        raw = json.loads(file_bytes.decode("utf-8"))
         if not isinstance(raw, dict):
             raise ValueError(f"manifest at {path} is not a JSON object")
         stored = str(raw.pop("manifest_sha256", "") or "")
@@ -213,4 +227,15 @@ class CompiledScopeManifest:
                 f"manifest_sha256 mismatch for {path}: manifest was modified "
                 f"after compilation (expected {expected[:16]}..., "
                 f"file has {stored[:16]}...)")
-        return cls(manifest_sha256=stored, **fields)
+        instance = cls(manifest_sha256=stored, **fields)
+        instance.manifest_file_sha256 = hashlib.sha256(file_bytes).hexdigest()
+        if require_valid_hash and instance.manifest_sha256 != stored:
+            raise ValueError(
+                f"manifest at {path} is not in canonical form: its stored "
+                f"hash ({stored[:16]}...) matches the file content but not "
+                f"the canonical hash of the compiled manifest "
+                f"({instance.manifest_sha256[:16]}...); the scope platform "
+                f"and the PEP audit ledger would record two different "
+                f"manifest_sha256 values for the same manifest — refusing "
+                f"(fail closed)")
+        return instance

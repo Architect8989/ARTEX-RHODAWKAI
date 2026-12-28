@@ -7,8 +7,10 @@ package sandbox
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -480,5 +482,175 @@ print(json.dumps(entry.get("curr_hash", "")))
 	}
 	if result.Counts["BLOCK"] != 1 {
 		t.Fatalf("audit ledger BLOCK count = %d, want 1 (%+v)", result.Counts["BLOCK"], result)
+	}
+}
+
+// TestPEPManifestAuditLedgerHashParity is the L5 contract: the audit ledger's
+// manifest_sha256 is byte-for-byte the canonical hash Postgres
+// scope_manifests records, and the optional manifest_file_sha256 second field
+// chains through both runtimes identically.
+func TestPEPManifestAuditLedgerHashParity(t *testing.T) {
+	m, err := BuildCompiledScopeManifest(manifestInputGolden())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), PEPManifestFile)
+	if err := WriteManifestFile(path, m); err != nil {
+		t.Fatal(err)
+	}
+	goSHA, err := VerifyManifestFile(path)
+	if err != nil {
+		t.Fatalf("Go verification of the staged manifest: %v", err)
+	}
+	fileBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileSum := fmt.Sprintf("%x", sha256.Sum256(fileBytes))
+
+	ledger := filepath.Join(t.TempDir(), "audit_chain.jsonl")
+	script := `
+import sys, hashlib
+sys.path.insert(0, sys.argv[1])
+from rhodawk.contracts.scope import CompiledScopeManifest
+from rhodawk.proxy.audit import AuditChainWriter
+m = CompiledScopeManifest.load(sys.argv[2], require_valid_hash=True)
+if m.manifest_sha256 != sys.argv[4]:
+    raise SystemExit("python canonical hash %s != go hash %s" % (m.manifest_sha256, sys.argv[4]))
+w = AuditChainWriter(sys.argv[3], manifest_sha256=m.manifest_sha256,
+                     program_handle=m.program_handle,
+                     manifest_file_sha256=m.manifest_file_sha256)
+w.write("ALLOW", "parity probe", client_ip="127.0.0.1",
+        method="GET", scheme="https", host="in.scope.example",
+        port=443, path="/x", plane="http")
+w.write("BLOCK", "parity probe 2", client_ip="127.0.0.1",
+        method="GET", scheme="https", host="out.scope.example",
+        port=443, path="/y", plane="http")
+print(m.manifest_file_sha256)
+`
+	cmd := exec.Command("python3", "-I", "-c", script, pepGoldenManifestSource, path, ledger, goSHA)
+	var out, errBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errBuf
+	if err := cmd.Run(); err != nil {
+		if _, lookErr := exec.LookPath("python3"); lookErr != nil {
+			t.Skip("python3 not available for the Go<->Python audit parity test")
+		}
+		t.Fatalf("python audit-ledger parity run failed: %v: %s", err, errBuf.String())
+	}
+	pyFileSHA := strings.TrimSpace(out.String())
+	if pyFileSHA != fileSum {
+		t.Fatalf("python manifest_file_sha256 %s != raw staged byte hash %s", pyFileSHA, fileSum)
+	}
+
+	result, err := VerifyAuditChainFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Valid {
+		t.Fatalf("Go verifier rejected the python-written ledger: %+v", result)
+	}
+	if len(result.ManifestSHA256s) != 1 || result.ManifestSHA256s[0] != goSHA {
+		t.Fatalf("ledger manifest_sha256s = %v, want exactly [%s]", result.ManifestSHA256s, goSHA)
+	}
+	// The second field rode the chain through both runtimes: every entry
+	// carries the raw staged byte hash.
+	data, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var e map[string]any
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		entries++
+		if got, _ := e["manifest_file_sha256"].(string); got != fileSum {
+			t.Fatalf("entry manifest_file_sha256 = %q, want %q", got, fileSum)
+		}
+	}
+	if entries != 2 {
+		t.Fatalf("ledger has %d entries, want 2", entries)
+	}
+}
+
+// TestPEPManifestLoadRejectsNonCanonicalContent pins the L5 fail-closed
+// addition: a manifest whose embedded hash is consistent with its raw content
+// but not with the canonical (normalized) form — i.e. exactly the file that
+// would make audit_chain.jsonl's manifest_sha256 diverge from the platform's
+// scope_manifests row — is refused by load(require_valid_hash=True).
+func TestPEPManifestLoadRejectsNonCanonicalContent(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available")
+	}
+	dir := t.TempDir()
+	// Canonical base: build + write through Go, then strip to raw JSON.
+	m, err := BuildCompiledScopeManifest(manifestInputGolden())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, PEPManifestFile)
+	if err := WriteManifestFile(path, m); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	// Un-sort the allow patterns (reverse them) and re-embed a hash consistent
+	// with the raw content — the divergence the unification forbids.
+	allows, _ := doc["allow_patterns"].([]any)
+	if len(allows) < 2 {
+		t.Fatalf("golden manifest needs >= 2 allow patterns, got %v", allows)
+	}
+	for i, j := 0, len(allows)-1; i < j; i, j = i+1, j-1 {
+		allows[i], allows[j] = allows[j], allows[i]
+	}
+	doc["allow_patterns"] = allows
+	delete(doc, "manifest_sha256")
+	canon, err := json.Marshal(doc) // sorted keys, content as staged
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := fmt.Sprintf("%x", sha256.Sum256(canon))
+	// Assemble the forged file: canonical JSON + embedded raw-content hash.
+	var doc2 map[string]any
+	if err := json.Unmarshal(canon, &doc2); err != nil {
+		t.Fatal(err)
+	}
+	doc2["manifest_sha256"] = sum
+	out, err := json.MarshalIndent(doc2, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, '\n')
+	forgedPath := filepath.Join(dir, "forged_"+PEPManifestFile)
+	if err := os.WriteFile(forgedPath, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import sys
+sys.path.insert(0, sys.argv[1])
+from rhodawk.contracts.scope import CompiledScopeManifest
+try:
+    CompiledScopeManifest.load(sys.argv[2], require_valid_hash=True)
+except ValueError as exc:
+    print("REJECTED:", str(exc)[:120])
+    raise SystemExit(0)
+print("ACCEPTED")
+raise SystemExit(1)
+`
+	cmd := exec.Command("python3", "-I", "-c", script, pepGoldenManifestSource, forgedPath)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("python must reject the non-canonical manifest: %v: %s %s", err, outBuf.String(), errBuf.String())
+	}
+	if !strings.Contains(outBuf.String(), "REJECTED") {
+		t.Fatalf("expected an explicit rejection, got: %s", outBuf.String())
 	}
 }

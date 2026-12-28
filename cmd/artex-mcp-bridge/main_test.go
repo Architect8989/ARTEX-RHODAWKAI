@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -124,5 +125,86 @@ func TestBridgeGateTimeoutReturnsStructuredErrorWithoutReset(t *testing.T) {
 	}
 	if out.Error == "" || out.Reset {
 		t.Fatalf("gate-timeout response = %+v, want non-empty Error and Reset=false", out)
+	}
+}
+
+// gatedTool is a stdio-child stand-in exposing a tool with a configurable
+// name, so tests can pin exactly what the S7 facade gate does to platform
+// verbs served by a third-party MCP container.
+type gatedTool struct {
+	fixtureTool
+	name string
+}
+
+func (g gatedTool) Name() string { return g.name }
+
+func doBridgeCall(t *testing.T, h http.Handler, name, input string) sandbox.MCPResponse {
+	t.Helper()
+	w := httptest.NewRecorder()
+	body := `{"server":"server","method":"call","name":"` + name + `","input":` + input + `,"timeout_ms":5000}`
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/rpc", strings.NewReader(body)))
+	if w.Code != 200 {
+		t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	var out sandbox.MCPResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal response %q: %v", w.Body.String(), err)
+	}
+	return out
+}
+
+// TestBridgeEnforcesPolicyFacadeOnPlatformVerbs is the S7 contract: a task
+// MCP container exposing a tool named like a platform verb gets the exact
+// same fail-closed SCOPE_REQUIRED / approve:true treatment the external
+// cmd/artex-mcp-server applies, while third-party tool names pass through.
+func TestBridgeEnforcesPolicyFacadeOnPlatformVerbs(t *testing.T) {
+	tool := gatedTool{fixtureTool: fixtureTool{call: func(context.Context) (actool.Result, error) {
+		return actool.Text("executed"), nil
+	}}, name: "artex_create_task"}
+	h := bridgeHandler("server", nil, map[string]actool.CoreTool{
+		"artex_create_task": tool,
+		"rhodawk_run_verify": gatedTool{fixtureTool: fixtureTool{call: func(context.Context) (actool.Result, error) {
+			return actool.Text("executed"), nil
+		}}, name: "rhodawk_run_verify"},
+		"fixture": fixtureTool{call: func(context.Context) (actool.Result, error) {
+			return actool.Text("executed"), nil
+		}},
+	}, func(context.Context) error { return nil })
+
+	// No scope manifest on the gated create verb → SCOPE_REQUIRED, and the
+	// child never executes.
+	out := doBridgeCall(t, h, "artex_create_task", `{"description":"x","goal":"y"}`)
+	if !strings.Contains(out.Error, "SCOPE_REQUIRED") || strings.Contains(string(out.Result), "executed") {
+		t.Fatalf("gated call without scope = %+v, want a SCOPE_REQUIRED denial without execution", out)
+	}
+	// Scope present but no approve:true → APPROVAL_REQUIRED.
+	out = doBridgeCall(t, h, "artex_create_task", `{"description":"x","goal":"y","scope_manifest_id":"m1"}`)
+	if !strings.Contains(out.Error, "APPROVAL_REQUIRED") {
+		t.Fatalf("gated call with scope but no approve = %+v, want APPROVAL_REQUIRED", out)
+	}
+	// String "true" is not an approval (boolArg semantics).
+	out = doBridgeCall(t, h, "artex_create_task", `{"description":"x","goal":"y","scope_manifest_id":"m1","approve":"true"}`)
+	if !strings.Contains(out.Error, "APPROVAL_REQUIRED") {
+		t.Fatalf("string approve must not pass: %+v", out)
+	}
+	// scope + literal approve:true executes.
+	out = doBridgeCall(t, h, "artex_create_task", `{"description":"x","goal":"y","scope_manifest_id":"m1","approve":true}`)
+	if out.Error != "" || !strings.Contains(string(out.Result), "executed") {
+		t.Fatalf("approved gated call must execute: %+v", out)
+	}
+	// Another active verb: scope gate without manifest.
+	out = doBridgeCall(t, h, "rhodawk_run_verify", `{"finding_id":1}`)
+	if !strings.Contains(out.Error, "SCOPE_REQUIRED") {
+		t.Fatalf("run_verify without manifest = %+v, want SCOPE_REQUIRED", out)
+	}
+	// Non-object input fails closed on the gated verb.
+	out = doBridgeCall(t, h, "rhodawk_run_verify", `[1,2]`)
+	if !strings.Contains(out.Error, "SCOPE_REQUIRED") {
+		t.Fatalf("array input on a gated verb = %+v, want fail-closed SCOPE_REQUIRED", out)
+	}
+	// Third-party tool name: untouched by the facade gate.
+	out = doBridgeCall(t, h, "fixture", `{"any":"shape"}`)
+	if out.Error != "" || !strings.Contains(string(out.Result), "executed") {
+		t.Fatalf("third-party tool must pass through: %+v", out)
 	}
 }

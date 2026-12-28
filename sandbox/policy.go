@@ -761,6 +761,62 @@ func WithResolver(ctx context.Context, fn func(ctx context.Context, host string)
 // public address for one waiting on operator approval, or the reverse.
 var ErrEgressDNS = errors.New("dns lookup failed")
 
+// ErrEgressScopeDNS marks the L4 case: the resolver itself REFUSED the name.
+// In PEP mode the proxy container's only resolver is the PEP's Plane-2 DNS
+// (:53), which answers out-of-manifest names with RCODE REFUSED
+// (dns_server.py REFUSED on OUT_OF_SCOPE_DNS) — a scope boundary, not a
+// transient failure. Go's resolver surfaces that as *net.DNSError
+// Err="server misbehaving" with IsTemporary=false (SERVFAIL, by contrast,
+// reports the same text as a temporary error; NXDOMAIN as no such host with
+// IsNotFound=true) — see dnsScopeRefused. The proxy reports it as a refusal
+// (decision scope_denied, HTTP 403 SCOPE_DENIED, SOCKS 0x02) so an agent
+// respects the scope boundary immediately instead of retrying a fake network
+// failure.
+var ErrEgressScopeDNS = errors.New("dns refused by scope")
+
+// scopeDNSRefusedError classifies a refused resolution as BOTH a denial
+// (HTTP 403, SOCKS 0x02 via ErrEgressDenied) and its own decision
+// (ErrEgressScopeDNS). Unwrap keeps the original *net.DNSError reachable for
+// errors.As diagnostics.
+type scopeDNSRefusedError struct {
+	msg   string
+	cause error
+}
+
+func (e *scopeDNSRefusedError) Error() string { return e.msg }
+
+func (e *scopeDNSRefusedError) Unwrap() error { return e.cause }
+
+func (e *scopeDNSRefusedError) Is(target error) bool {
+	return target == ErrEgressDenied || target == ErrEgressScopeDNS
+}
+
+// dnsScopeRefused reports whether err is the resolver's REFUSED-shaped error:
+// Go maps every non-success, non-NXDOMAIN server RCODE to "server misbehaving"
+// (net/dnsclient_unix.go), and only REFUSED arrives as a NON-temporary
+// instance — SERVFAIL carries the same text on a temporary error, and a
+// timeout carries IsTimeout. Matching on the typed fields, never on the text
+// alone, keeps a misbehaving resolvable server from reading as a scope
+// refusal.
+func dnsScopeRefused(err error) bool {
+	var dnsErr *net.DNSError
+	if !errors.As(err, &dnsErr) {
+		return false
+	}
+	return !dnsErr.IsTimeout && !dnsErr.IsNotFound && !dnsErr.IsTemporary &&
+		strings.Contains(dnsErr.Err, "server misbehaving")
+}
+
+// scopeDNSDeniedf builds the typed L4 refusal for a name the PEP DNS plane
+// refused. The body names SCOPE_DENIED so a client sees the boundary, not a
+// bad gateway.
+func scopeDNSDeniedf(host string, cause error) error {
+	return &scopeDNSRefusedError{
+		msg:   fmt.Sprintf("SCOPE_DENIED: %q was refused by the scope DNS plane (RCODE REFUSED); the host is outside the bound manifest — this is a scope boundary, not a network failure, and retrying cannot succeed (%v)", host, cause),
+		cause: cause,
+	}
+}
+
 // ErrEgressUpstream marks an allowed, resolved destination the proxy could not
 // connect to (refused, timed out, unreachable).
 var ErrEgressUpstream = errors.New("upstream connection failed")
@@ -798,7 +854,11 @@ func deniedf(format string, args ...any) error {
 // Egress audit decisions besides allow and deny.
 const (
 	EgressDecisionResolveFailed = "resolve_failed"
-	EgressDecisionError         = "error"
+	// EgressDecisionScopeDenied records the L4 scope-DNS refusal: the PEP's
+	// Plane-2 resolver REFUSED the name (out of the bound manifest). Target
+	// health must not count it as an upstream failure.
+	EgressDecisionScopeDenied = "scope_denied"
+	EgressDecisionError       = "error"
 	// EgressDecisionCancelled records a client-side cancellation/timeout of a
 	// request or tunnel, not an upstream target failure. Target health ignores it.
 	EgressDecisionCancelled = "cancelled"
@@ -894,6 +954,12 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		if err == nil {
 			err = errors.New("no addresses")
 		}
+		// L4: a REFUSED answer from the PEP's Plane-2 DNS is the scope
+		// boundary refusing the name, not a transient upstream failure —
+		// report 403 SCOPE_DENIED so agents stop retrying immediately.
+		if dnsScopeRefused(err) {
+			return netip.Addr{}, scopeDNSDeniedf(h, err)
+		}
 		return netip.Addr{}, fmt.Errorf("TARGET_RESOLVE_FAILED: %q is in task scope but %w (%v); the host has no address to connect to, which is not a scope refusal", h, ErrEgressDNS, err)
 	}
 	// Any resolved address covered by a block rule denies the whole name, the
@@ -951,7 +1017,12 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 			ipStr = addr.String()
 		}
 		decision := "deny"
-		if errors.Is(err, ErrEgressDNS) {
+		switch {
+		case errors.Is(err, ErrEgressScopeDNS):
+			// L4: the scope DNS plane refused the name — its own decision,
+			// never a resolve failure or an upstream error.
+			decision = EgressDecisionScopeDenied
+		case errors.Is(err, ErrEgressDNS):
 			decision = EgressDecisionResolveFailed
 		}
 		p.logDecision(host, port, ipStr, protocol, decision, 0)
@@ -1115,6 +1186,13 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	if err != nil || len(addrs) == 0 {
 		if err == nil {
 			err = errors.New("no addresses")
+		}
+		// L4: a refused resolution is a scope refusal (see ResolveAndCheck);
+		// every other resolver failure stays a non-refusal, and a caller that
+		// reports a proxy failure instead of a denial depends on the two
+		// being different.
+		if dnsScopeRefused(err) {
+			return scopeDNSDeniedf(host, err)
 		}
 		// A resolver failure is not a policy refusal: the name is in scope, it
 		// just has no address to connect to. ResolveAndCheck classifies it the
