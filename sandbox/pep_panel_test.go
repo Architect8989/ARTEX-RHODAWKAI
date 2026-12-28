@@ -53,8 +53,14 @@ func TestPEPModeEnabledFlag(t *testing.T) {
 func TestPEPPanelProxyURLShape(t *testing.T) {
 	got := PEPPanelProxyURL("9")
 	host, port, ok := ParseHTTPProxyHostPort(got)
-	if !ok || host != ProxyName("9") || port != DefaultProxyPort {
-		t.Fatalf("PEPPanelProxyURL(9) = %q, want http://%s:%d", got, ProxyName("9"), DefaultProxyPort)
+	if !ok || host != ProxyName("9") || port != DefaultCaptureDirectPort {
+		t.Fatalf("PEPPanelProxyURL(9) = %q, want http://%s:%d", got, ProxyName("9"), DefaultCaptureDirectPort)
+	}
+	// The panel endpoint is the direct-to-PEP leg (:3129), NEVER the capture
+	// chain entry (:3128): a :3128 dial would bounce panel-side WebFetch
+	// traffic back into the panel's own recording proxy.
+	if port == DefaultProxyPort {
+		t.Fatalf("PEPPanelProxyURL(9) must not name the :3128 capture entry leg")
 	}
 	if _, _, err := net.SplitHostPort(net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
 		t.Fatalf("endpoint host:port does not parse: %v", err)

@@ -1,17 +1,22 @@
 package agent
 
 // pep_dial.go — panel-side routing of tool egress through the task's PEP
-// chain (L1, P18-1).
+// chain (L1, P18-1) and its cold-start provisioning (Ensure).
 //
 // In PEP mode the runner provisions artex-pep-<task> and reports a
 // panel-reachable PEP-chaining HTTP proxy endpoint per task
-// (sandbox.PanelPEPProxyURL: the task egress proxy, whose upstream chain is
-// exclusively artex-pep-<task>:8080). Every connection a panel-side tool
-// dialer opens to a target then goes through that endpoint, so the PEP's
-// sealed scope manifest, destructive-verb rules, DNS guard and hash-chained
-// audit ledger see the same traffic they see from the worker. While PEP mode
-// is enabled and a task has no bound endpoint, the dialers fail closed with
-// PEP_REQUIRED_UNAVAILABLE instead of dialing the target directly: an
+// (sandbox.PanelPEPProxyURL: the task egress proxy's direct-to-PEP leg
+// :3129, whose upstream chain is exclusively artex-pep-<task>:8080). Every
+// connection a panel-side tool dialer opens to a target then goes through
+// that endpoint, so the PEP's sealed scope manifest, destructive-verb rules,
+// DNS guard and hash-chained audit ledger see the same traffic they see from
+// the worker. While PEP mode is enabled and a task has no bound endpoint,
+// the dialers first try to PROVISION one lazily (ensurePEPEndpoint: the
+// runner starts the task sandbox without running any command, so a task
+// whose first tool call is WebFetch or RawHTTP works exactly like one whose
+// first call was Bash); any provisioning failure — no runner, no runner
+// support, no valid scope, a failed or endpoint-less ensure — fails closed
+// with PEP_REQUIRED_UNAVAILABLE instead of dialing the target directly: an
 // uncontained hop is never a fallback.
 
 import (
@@ -107,19 +112,105 @@ type pepTunnelConn struct {
 
 func (c *pepTunnelConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
+// EnsureProvisioner is the optional runner capability the cold-start path
+// needs: provisioning a task sandbox without running a command (the
+// production *sandbox.Client implements it; runner fakes in tests need not).
+// The assertion is deliberate: a runner client that cannot provision simply
+// leaves the dialers fail-closed — the opposite of a bypass.
+type EnsureProvisioner interface {
+	Ensure(ctx context.Context, taskID string, req sandbox.EnsureRequest) (sandbox.ExecResponse, error)
+}
+
+// ensurePEPTimeout bounds one lazy cold-start provisioning call. It covers
+// the PEP's worst-case 3-plane healthcheck (sandbox.PEPTLSHealthTimeout,
+// 90s) plus proxy/worker start headroom; a dial that outlives it fails
+// closed and the next dial retries.
+const ensurePEPTimeout = 150 * time.Second
+
+// ensurePEPEndpoint provisions the task's sandbox when a panel-side dialer
+// needs the PEP chain and no endpoint is bound yet (no Bash command has run,
+// so no exec response has reported one). The ensure request carries the
+// task's CURRENT scope binding read from the run context — the same scope
+// lists, deny rules and sealed manifest bytes an exec would carry — so the
+// provisioned egress policy cannot differ from the one the panel's own gate
+// enforces. Every failure is fail-closed: a missing executor, a runner
+// client without the ensure capability, unreadable scope, a failed call, or
+// a response without an endpoint all return PEP_REQUIRED_UNAVAILABLE and
+// never a URL to dial directly. On success the endpoint is recorded exactly
+// like an exec response's (RecordPanelPEPProxy), so the next dial — and the
+// target gate's own-proxy exemptions — see it immediately.
+func ensurePEPEndpoint(ctx context.Context, taskID string) (string, error) {
+	ex := activeSandboxExecutor.Load()
+	if ex == nil || ex.Mode != sandbox.ModeRequired || ex.Runner == nil {
+		return "", fmt.Errorf("%s: no sandbox executor in required mode with a runner client, cannot provision the task PEP (no direct egress fallback)", ErrPEPRequiredUnavailable)
+	}
+	prov, ok := ex.Runner.(EnsureProvisioner)
+	if !ok {
+		return "", fmt.Errorf("%s: the runner client cannot provision a sandbox without a command (no direct egress fallback)", ErrPEPRequiredUnavailable)
+	}
+	info, ok := SandboxRunInfoFromContext(ctx)
+	if !ok || info.TaskID == "" {
+		return "", fmt.Errorf("%s: no task sandbox run info in context, cannot provision the task PEP (no direct egress fallback)", ErrPEPRequiredUnavailable)
+	}
+	// Refresh the scope the same way an exec would: an operator approval
+	// or revocation mid-task applies to the provisioned policy at once,
+	// and an unreadable policy is never replaced by a stale one.
+	info, err := CurrentSandboxRunInfo(ctx)
+	if err != nil {
+		return "", fmt.Errorf("%s: cannot read the task scope to provision the PEP: %v (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
+	}
+	ectx, cancel := context.WithTimeout(ctx, ensurePEPTimeout)
+	defer cancel()
+	req := sandbox.EnsureRequest{
+		ScopeDomains:        info.ScopeDomains,
+		ScopeCIDRs:          info.ScopeCIDRs,
+		DenyRules:           info.DenyRules,
+		ScopeManifestBytes:  info.ScopeManifestBytes,
+		ScopeManifestSHA256: info.ScopeManifestSHA256,
+		Capture:             ex.CaptureState(),
+	}
+	resp, err := prov.Ensure(ectx, taskID, req)
+	if err != nil {
+		return "", fmt.Errorf("%s: provisioning the task PEP chain failed: %v (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
+	}
+	if resp.PEPEnabled {
+		sandbox.SetPEPModeEnabled(true)
+	}
+	// Never weaken the gate: the panel believed PEP mode was active when
+	// it started the ensure, and a response without an endpoint (an older
+	// runner image, a runner that stopped provisioning the PEP) is not a
+	// reason to dial anything directly.
+	if resp.PEPProxyURL == "" {
+		return "", fmt.Errorf("%s: the runner provisioned no PEP-chaining endpoint (no direct egress fallback)", ErrPEPRequiredUnavailable)
+	}
+	sandbox.RecordPanelPEPProxy(taskID, resp.PEPProxyURL)
+	return resp.PEPProxyURL, nil
+}
+
 // pepDialRouting is the shared PEP containment decision of the panel-side
 // dialers (sandboxScopeDialContextDynamic for WebFetch/cve_lookup/custom http
-// tools, wirePolicyDial for the wire tools): it returns a tunneled conn when
-// the task carries a PEP-chaining endpoint, a fail-closed error when PEP mode
-// is active without one, and handled=false when PEP mode is off (the dialer
-// proceeds exactly as before).
+// tools, wirePolicyDial for the wire tools): it returns the task's
+// PEP-chaining endpoint — bound, or lazily provisioned through the runner's
+// ensure path on the first panel-side dial of a task that has executed no
+// command yet — a fail-closed error when PEP mode is active and no endpoint
+// can be bound, and handled=false when PEP mode is off (the dialer proceeds
+// exactly as before).
 func pepDialRouting(ctx context.Context, taskID string) (pepURL string, ok bool, err error) {
 	pepURL = sandbox.PanelPEPProxyURL(taskID)
 	if pepURL != "" {
 		return pepURL, true, nil
 	}
 	if sandbox.PEPModeEnabled() {
-		return "", true, fmt.Errorf("%s: the task has no bound PEP-chaining endpoint, dial refused (no direct egress fallback)", ErrPEPRequiredUnavailable)
+		// Cold start: provision the sandbox now (the runner starts the
+		// task's PEP + egress proxy + worker without running a command)
+		// and use the endpoint it reports. Every ensure failure is
+		// fail-closed — provisioning trouble never widens into a
+		// direct dial.
+		pepURL, ferr := ensurePEPEndpoint(ctx, taskID)
+		if ferr != nil {
+			return "", true, ferr
+		}
+		return pepURL, true, nil
 	}
 	return "", false, nil
 }

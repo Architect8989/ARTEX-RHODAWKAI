@@ -486,6 +486,34 @@ leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>
 `/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
 proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
+### Panel-side tool egress through the task PEP
+
+With per-task PEP mode on (`ARTEX_PEP_IMAGE` set on the runner), the panel's own tool traffic —
+`WebFetch`, `cve_lookup`, the custom HTTP tools and the wire tools (`RawHTTP`, `RaceHTTP`,
+`AuthMatrix`, `batch_probe`, the verify probes) — traverses the same enforcement chain as worker
+traffic. The runner reports a panel-reachable endpoint per task (`pep_proxy_url` on every exec
+response): the task egress proxy's direct-to-PEP leg on port `3129`, reachable on `capture-net`, the
+one network the panel shares with task proxies. In PEP mode the task proxy joins `capture-net` whether
+capture is on or off, and never joins `egress-net`, so this leg is the panel's only PEP-enforced entry.
+
+That endpoint is `:3129`, never the `:3128` capture entry: with capture on, `:3128` forwards every
+allowed hop to the recording proxy (`artex:8788`) — which the panel's own fetches already run inside —
+so a panel dial there would bounce the traffic back into the recording proxy (double capture, nested
+MITM). On the direct leg a plain panel `CONNECT` or plain-HTTP request is checked against the task
+policy and chained into `artex-pep-<task>:8080` (Plane 1: sealed scope manifest, destructive-verb
+rules, DNS guard, hash-chained audit ledger); no capture token is involved. The PEP's answer is
+authoritative: a host the mutable task scope allows but the PEP refuses is relayed as the PEP's 403.
+
+While PEP mode is active and a task has no bound endpoint, panel-side tool egress fails closed
+(`PEP_REQUIRED_UNAVAILABLE`); it never dials a target directly. The endpoint is learned from exec
+responses, so a task whose first tool call is `Bash` has it from the first command on. A task whose
+FIRST tool call is a panel-side dial (`WebFetch`, `RawHTTP`) has run no command yet: the panel then
+provisions the sandbox lazily through the runner's `POST /v1/tasks/{id}/ensure` endpoint, which starts
+the task's PEP, egress proxy and worker without running any command, carrying the same scope binding an
+exec does (allowlists, deny rules, sealed manifest, capture state). A failed or endpoint-less ensure
+keeps the dial closed — provisioning trouble is never a bypass. The Kubernetes backend provisions no
+PEP (`pep_enabled` is false on its health), so this section changes nothing there.
+
 ### Upstream proxy for task egress
 
 `ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP or SOCKS5 proxy. When it is set, the egress

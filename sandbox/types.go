@@ -199,14 +199,24 @@ func PEPName(taskID string) string { return "artex-pep-" + taskID }
 // PEPPanelProxyURL is the panel-reachable HTTP proxy endpoint whose upstream
 // chain is the task's PEP: the task egress proxy by its stable container name
 // (resolvable on capture-net, the one network the panel shares with task
-// proxies) on its HTTP/CONNECT port. In PEP mode the egress proxy never joins
-// egress-net and ARTEX_UPSTREAM_PROXY pins its every upstream hop to
-// artex-pep-<task>:8080 (Plane 1), so traffic sent here is enforced and
-// audited by the PEP exactly like worker traffic. The panel-side tool dialers
-// (WebFetch, wire tools) route through this endpoint in PEP mode and fail
-// closed (PEP_REQUIRED_UNAVAILABLE) while no endpoint is bound.
+// proxies) on its direct-to-PEP leg, DefaultCaptureDirectPort (:3129).
+//
+// The port is NOT DefaultProxyPort (:3128): whenever traffic capture is on,
+// :3128 is the capture chain's entry leg, whose every allowed hop is forwarded
+// to the recording proxy (artex:8788) — dialing it from the panel (whose
+// WebFetch already runs inside that recording proxy) would bounce the traffic
+// back into the recording proxy (double capture, nested MITM) and conflict
+// with a Kubernetes NetworkPolicy that admits panel ingress on :3129 only.
+// The runner always starts the direct leg in PEP mode (capture on or off), and
+// on the direct leg a plain panel CONNECT or plain-HTTP request is checked
+// against the same policy and chained into artex-pep-<task>:8080 (Plane 1) —
+// no capture token is required, and no target hop bypasses the PEP. In PEP
+// mode the egress proxy never joins egress-net, so :3129 is the only
+// panel-reachable, PEP-enforced entry. The panel-side tool dialers (WebFetch,
+// wire tools) route through this endpoint in PEP mode and fail closed
+// (PEP_REQUIRED_UNAVAILABLE) while no endpoint is bound.
 func PEPPanelProxyURL(taskID string) string {
-	return "http://" + net.JoinHostPort(ProxyName(taskID), strconv.Itoa(DefaultProxyPort))
+	return "http://" + net.JoinHostPort(ProxyName(taskID), strconv.Itoa(DefaultCaptureDirectPort))
 }
 
 // Typed client / runner errors.
@@ -325,6 +335,34 @@ type ExecCapture struct {
 	// CallToken optionally attributes this exec's HTTP(S) traffic to one active
 	// Bash call at the recording proxy (16 to 64 lowercase hex characters).
 	CallToken string `json:"call_token,omitempty"`
+}
+
+// EnsureRequest is the request body for POST /v1/tasks/{id}/ensure: the
+// provisioning call that starts a task's sandbox (per-task PEP, egress proxy,
+// worker) WITHOUT running any command. It carries exactly the scope binding an
+// exec request carries — the same allowlists, deny rules, sealed manifest and
+// capture state — so the provisioned egress policy is the one the task's
+// commands and panel-side tool dials will be checked against. It has no argv,
+// no env and no workdir: nothing executes.
+//
+// The cold-start path (Bug fix): a task whose FIRST tool call is a panel-side
+// dial (WebFetch, RawHTTP) has run no Bash command yet, so no exec response
+// has reported the PEP-chaining endpoint (ExecResponse.PEPProxyURL). The
+// panel lazily calls ensure before the first dial, records the reported
+// endpoint, and still fails closed (PEP_REQUIRED_UNAVAILABLE) when
+// provisioning fails — zero direct egress fallback.
+type EnsureRequest struct {
+	ScopeDomains []string   `json:"scope_domains,omitempty"`
+	ScopeCIDRs   []string   `json:"scope_cidrs,omitempty"`
+	DenyRules    []DenyRule `json:"deny_rules,omitempty"`
+	// ScopeManifestBytes / ScopeManifestSHA256 carry the sealed compiled
+	// manifest binding (PR9) exactly like ExecRequest; the runner
+	// re-verifies the bytes before staging and refuses to start the
+	// PEP/worker on any mismatch.
+	ScopeManifestBytes  []byte `json:"scope_manifest_bytes,omitempty"`
+	ScopeManifestSHA256 string `json:"scope_manifest_sha256,omitempty"`
+	// Capture is the traffic capture state (nil while capture is off).
+	Capture *ExecCapture `json:"capture,omitempty"`
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.

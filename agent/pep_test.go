@@ -12,6 +12,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -398,4 +399,234 @@ func TestPEPProxyConnectTunnelCarriesHostName(t *testing.T) {
 	if len(made) != 1 || made[0] != target {
 		t.Fatalf("PEP CONNECT log = %q, want the original host name %q", made, target)
 	}
+}
+
+// ensureRunner is a SandboxRunner fake whose Ensure stands in for the
+// runner's /ensure provisioning endpoint: it records the request and reports
+// the PEP-chaining endpoint of a mock PEP the test spins up — or fails, for
+// the fail-closed case. Exec is never expected on the cold-start path.
+type ensureRunner struct {
+	mu       sync.Mutex
+	ensures  int
+	execs    int
+	lastReq  sandbox.EnsureRequest
+	endpoint string
+	failWith error
+}
+
+func (f *ensureRunner) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.execs++
+	return sandbox.ExecResponse{}, errors.New("the cold-start path must not run a command")
+}
+
+func (f *ensureRunner) CancelExec(ctx context.Context, taskID, execID string) error { return nil }
+
+func (f *ensureRunner) Ensure(ctx context.Context, taskID string, req sandbox.EnsureRequest) (sandbox.ExecResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ensures++
+	f.lastReq = req
+	if f.failWith != nil {
+		return sandbox.ExecResponse{}, f.failWith
+	}
+	return sandbox.ExecResponse{ExitCode: 0, PEPEnabled: true, PEPProxyURL: f.endpoint}, nil
+}
+
+func (f *ensureRunner) ensureCalls() (int, sandbox.EnsureRequest) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ensures, f.lastReq
+}
+
+// execCancelOnlyRunner implements the pre-ensure SandboxRunner surface only:
+// a runner client without the ensure capability must leave the dialers
+// fail-closed, never bypass them.
+type execCancelOnlyRunner struct{}
+
+func (execCancelOnlyRunner) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	return sandbox.ExecResponse{}, errors.New("no exec expected")
+}
+
+func (execCancelOnlyRunner) CancelExec(ctx context.Context, taskID, execID string) error { return nil }
+
+// TestWebFetchColdStartProvisionsPEPEndpoint (Bug fix regression): PEP mode
+// is active, no Bash command has run, no endpoint is bound — the first
+// WebFetch triggers lazy provisioning through the runner's ensure path,
+// records the reported endpoint, and routes through the mock PEP with zero
+// command executions.
+func TestWebFetchColdStartProvisionsPEPEndpoint(t *testing.T) {
+	requireSandboxForTest(t)
+	pepCleanup(t)
+	sandbox.SetPEPModeEnabled(true)
+
+	srv, hits := targetServer(t, "", "")
+	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
+	runner := &ensureRunner{endpoint: pep.url}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	// No RecordPanelPEPProxy: the cold-start state the fix addresses.
+
+	body, failed := callWebFetch(t, pepFetchContext(), "", "http://allowed.example/start")
+	if failed {
+		t.Fatalf("cold-start WebFetch failed: %s", body)
+	}
+	if !strings.Contains(body, "PEP_TUNNELED_BODY /start") {
+		t.Fatalf("body %q, want the PEP-tunneled answer", body)
+	}
+	ensures, req := runner.ensureCalls()
+	if ensures != 1 {
+		t.Fatalf("ensure calls = %d, want exactly 1", ensures)
+	}
+	if !slicesContains(req.ScopeDomains, "allowed.example") {
+		t.Fatalf("ensure scope_domains = %q, want the task's scope (allowed.example)", req.ScopeDomains)
+	}
+	if req.Capture != nil {
+		t.Fatalf("ensure capture state = %+v, want nil while capture is off", req.Capture)
+	}
+	if runner.execs != 0 {
+		t.Fatalf("exec calls = %d, want 0 (provisioning runs no command)", runner.execs)
+	}
+	if made := pep.connectsMade(); len(made) != 1 || !strings.HasPrefix(made[0], "allowed.example:") {
+		t.Fatalf("PEP CONNECT log = %q, want exactly the tunneled target hop", made)
+	}
+	if hits() == 0 {
+		t.Fatal("the provisioned PEP chain never reached the target")
+	}
+	if got := sandbox.PanelPEPProxyURL("pep-fetch"); got != pep.url {
+		t.Fatalf("the provisioned endpoint was not recorded: %q, want %q", got, pep.url)
+	}
+}
+
+// TestWebFetchColdStartFailsClosedWhenEnsureFails (Bug fix regression): a
+// failed ensure (runner outage, docker down) must fail the dial closed with
+// PEP_REQUIRED_UNAVAILABLE and zero direct dials — provisioning trouble is
+// never a bypass.
+func TestWebFetchColdStartFailsClosedWhenEnsureFails(t *testing.T) {
+	requireSandboxForTest(t)
+	pepCleanup(t)
+	sandbox.SetPEPModeEnabled(true)
+
+	srv, hits := targetServer(t, "", "")
+	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
+	runner := &ensureRunner{failWith: errors.New("docker unavailable")}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+
+	body, failed := callWebFetch(t, pepFetchContext(), "", "http://allowed.example/start")
+	if !failed || !strings.Contains(body, "PEP_REQUIRED_UNAVAILABLE") {
+		t.Fatalf("want a fail-closed PEP_REQUIRED_UNAVAILABLE refusal, got error=%v body=%q", failed, body)
+	}
+	if ensures, _ := runner.ensureCalls(); ensures != 1 {
+		t.Fatalf("ensure calls = %d, want exactly 1", ensures)
+	}
+	if hits() != 0 || len(pep.connectsMade()) != 0 {
+		t.Fatalf("a fail-closed cold start must dial nothing: target hits=%d, PEP CONNECTs=%q", hits(), pep.connectsMade())
+	}
+	if got := sandbox.PanelPEPProxyURL("pep-fetch"); got != "" {
+		t.Fatalf("a failed ensure must not bind an endpoint, got %q", got)
+	}
+}
+
+// TestWebFetchColdStartFailsClosedWithoutEnsureSupport (Bug fix regression):
+// a runner client that cannot provision (an older client, a fake) leaves the
+// dial fail-closed — the missing capability is the opposite of a bypass.
+func TestWebFetchColdStartFailsClosedWithoutEnsureSupport(t *testing.T) {
+	requireSandboxForTest(t)
+	pepCleanup(t)
+	sandbox.SetPEPModeEnabled(true)
+
+	srv, hits := targetServer(t, "", "")
+	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: execCancelOnlyRunner{}})
+
+	body, failed := callWebFetch(t, pepFetchContext(), "", "http://allowed.example/start")
+	if !failed || !strings.Contains(body, "PEP_REQUIRED_UNAVAILABLE") {
+		t.Fatalf("want a fail-closed PEP_REQUIRED_UNAVAILABLE refusal, got error=%v body=%q", failed, body)
+	}
+	if hits() != 0 || len(pep.connectsMade()) != 0 {
+		t.Fatalf("a fail-closed cold start must dial nothing: target hits=%d, PEP CONNECTs=%q", hits(), pep.connectsMade())
+	}
+}
+
+// TestWebFetchColdStartFailsClosedOnEmptyEndpoint (Bug fix regression): an
+// ensure that reports PEP mode without an endpoint (an older runner image,
+// provisioning that lost the report) fails the dial closed — the gate is
+// never weakened by what the panel already believed.
+func TestWebFetchColdStartFailsClosedOnEmptyEndpoint(t *testing.T) {
+	requireSandboxForTest(t)
+	pepCleanup(t)
+	sandbox.SetPEPModeEnabled(true)
+
+	srv, hits := targetServer(t, "", "")
+	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
+	runner := &ensureRunner{endpoint: ""}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+
+	body, failed := callWebFetch(t, pepFetchContext(), "", "http://allowed.example/start")
+	if !failed || !strings.Contains(body, "PEP_REQUIRED_UNAVAILABLE") {
+		t.Fatalf("want a fail-closed PEP_REQUIRED_UNAVAILABLE refusal, got error=%v body=%q", failed, body)
+	}
+	if hits() != 0 || len(pep.connectsMade()) != 0 {
+		t.Fatalf("a fail-closed cold start must dial nothing: target hits=%d, PEP CONNECTs=%q", hits(), pep.connectsMade())
+	}
+}
+
+// TestWirePolicyDialColdStartProvisionsPEPEndpoint (Bug fix regression): the
+// same cold-start path for the wire tools — the first RawHTTP of a task that
+// has executed no command provisions the PEP chain through ensure and
+// tunnels through the mock PEP.
+func TestWirePolicyDialColdStartProvisionsPEPEndpoint(t *testing.T) {
+	requireSandboxForTest(t)
+	pepCleanup(t)
+	sandbox.SetPEPModeEnabled(true)
+
+	srv, hits := targetServer(t, "", "")
+	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
+	runner := &ensureRunner{endpoint: pep.url}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+
+	ctx := wireTestContext("9", []string{"127.0.0.1/32"}, nil)
+	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"allowed.example": "127.0.0.1"}))
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
+		TaskID:       "9",
+		ScopeDomains: []string{"allowed.example"},
+		ScopeCIDRs:   []string{"127.0.0.1/32"},
+	})
+
+	dial := wirePolicyDial(ctx, "RawHTTP")
+	conn, err := dial(ctx, "tcp", net.JoinHostPort("allowed.example", "80"))
+	if err != nil {
+		t.Fatalf("cold-start wire dial through the PEP failed: %v", err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /probe HTTP/1.1\r\nHost: allowed.example\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatalf("write through the PEP tunnel: %v", err)
+	}
+	raw, _ := io.ReadAll(io.LimitReader(conn, 4096))
+	if !strings.Contains(string(raw), "PEP_TUNNELED_BODY /probe") {
+		t.Fatalf("tunnel answer %q, want the PEP-tunneled body", raw)
+	}
+	ensures, _ := runner.ensureCalls()
+	if ensures != 1 {
+		t.Fatalf("ensure calls = %d, want exactly 1", ensures)
+	}
+	if made := pep.connectsMade(); len(made) != 1 || !strings.HasPrefix(made[0], "allowed.example:") {
+		t.Fatalf("PEP CONNECT log = %q, want exactly allowed.example:80", made)
+	}
+	if hits() == 0 {
+		t.Fatal("the provisioned PEP chain never reached the target")
+	}
+	if got := sandbox.PanelPEPProxyURL("9"); got != pep.url {
+		t.Fatalf("the provisioned endpoint was not recorded: %q, want %q", got, pep.url)
+	}
+}
+
+// slicesContains is a tiny helper for the ensure request assertions.
+func slicesContains(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }

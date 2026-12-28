@@ -2393,7 +2393,14 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID = ""
 		tc.proxyExtraHosts = ""
-		if tc.capture {
+		// The panel shares only the capture network with task proxies
+		// (the panel container is on default/runner-net/capture-net).
+		// In PEP mode the panel-side dialers route through
+		// artex-egress-<task>:3129 even while capture is off, so the
+		// capture network must exist for the PEP-mode proxy too. The
+		// EgressNet join below stays guarded by !pepEnabled: in PEP
+		// mode the proxy still has zero direct internet route.
+		if tc.capture || pepEnabled {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
 				return nil, err
 			}
@@ -2530,8 +2537,16 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				return nil, err
 			}
 		}
-		if tc.capture {
-			// The recording proxy is on the capture network only.
+		// The recording proxy is on the capture network only — and so
+		// is the panel in PEP mode: artex-egress-<task> joins the
+		// capture network whenever capture is on OR PEP mode is active,
+		// so panel-side tool traffic can reach the direct-to-PEP leg
+		// (:3129) with or without capture. In PEP mode the proxy never
+		// joins egress-net (the !pepEnabled guard above is intact), so
+		// this second interface still carries zero direct route to the
+		// internet — every outbound hop remains pinned to
+		// artex-pep-<task>:8080 by ARTEX_UPSTREAM_PROXY.
+		if tc.capture || pepEnabled {
 			if err := b.connectNetwork(ctx, b.cfg.CaptureNet, pid); err != nil {
 				b.removeContainer(ctx, pid)
 				return nil, err
@@ -2793,6 +2808,55 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 		tc.workerRecovered = false
 	}
 	return nil
+}
+
+// Ensure provisions a task's sandbox — per-task PEP (healthy on the strict
+// 3-plane check), egress proxy chained into it, worker — WITHOUT running any
+// command. It is the cold-start path of panel-side tool egress (L1/P18-1): a
+// task whose first tool call is a panel-side dial has executed no Bash
+// command, so no exec response has ever reported the PEP-chaining endpoint.
+// The panel calls ensure before that first dial, with the SAME scope binding
+// an exec would carry (allowlists, deny rules, sealed manifest, capture
+// state), records the endpoint the response reports, and fails closed at the
+// dialer when ensure fails — provisioning failure never widens into a direct
+// dial. Re-entry is idempotent: an unchanged scope fingerprint reuses the
+// running PEP/proxy/worker exactly like an unchanged exec would.
+func (b *DockerBackend) Ensure(ctx context.Context, taskID string, req EnsureRequest) (ExecResponse, error) {
+	capture := req.Capture != nil
+	chained := capture && b.cfg.CaptureUpstream != ""
+	if chained {
+		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
+			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	state := &captureRequest{on: capture}
+	if capture {
+		state.token = req.Capture.Token
+	}
+	// No admission snapshot/fencing is needed: ensure launches no command
+	// whose start must be fenced against a concurrent Kill. A Kill that
+	// races ensure leaves the task deleted (or its epoch bumped), and the
+	// next dial re-ensures or fails closed — never a stale provision.
+	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, sealedScopeManifest(req.ScopeManifestBytes, req.ScopeManifestSHA256))
+	if err != nil {
+		return ExecResponse{}, err
+	}
+	resp := ExecResponse{}
+	tc.proxyMu.Lock()
+	resp.ProxyHosts = []string{ProxyName(taskID)}
+	if tc.proxyAddr != "" {
+		resp.ProxyHosts = append(resp.ProxyHosts, tc.proxyAddr)
+	}
+	resp.ProxyRevision = tc.proxyStarted
+	tc.proxyMu.Unlock()
+	// PEP mode (L1): report the panel-dialable PEP-chaining endpoint — the
+	// direct-to-PEP leg (:3129) of the task egress proxy, whose upstream
+	// chain is exclusively artex-pep-<task>:8080. Same contract as Exec.
+	if b.cfg.PEPImage != "" {
+		resp.PEPEnabled = true
+		resp.PEPProxyURL = PEPPanelProxyURL(taskID)
+	}
+	return resp, nil
 }
 
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap

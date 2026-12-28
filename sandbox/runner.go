@@ -56,6 +56,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/ensure", rs.withAuth(rs.handleEnsure))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec/{exec_id}/cancel", rs.withAuth(rs.handleCancelExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
@@ -185,6 +186,48 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[runner] task %s: dropped %d invalid scope entries: %q", taskID, len(req.droppedScope), d)
 	}
 	res, err := rs.backend.Exec(r.Context(), taskID, req)
+	if err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, res)
+}
+
+// ensureProvisioner is implemented by backends that can provision a task
+// sandbox without running a command (DockerBackend). Optional, like the other
+// capability interfaces: a backend without it answers 501, and the panel
+// fails the cold-start dial closed — it never falls back to a direct dial.
+type ensureProvisioner interface {
+	Ensure(ctx context.Context, taskID string, req EnsureRequest) (ExecResponse, error)
+}
+
+// handleEnsure provisions a task sandbox without executing anything: the
+// cold-start path of panel-side PEP routing (a task whose first tool call is
+// WebFetch or a wire tool has run no Bash command yet, so no exec response
+// has reported the PEP-chaining endpoint). The request carries the same scope
+// binding an exec does and is validated with the same rules.
+func (rs *RunnerServer) handleEnsure(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := ValidateTaskID(taskID); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	b, ok := rs.backend.(ensureProvisioner)
+	if !ok {
+		writeRunnerErr(w, http.StatusNotImplemented, "this runner backend cannot provision a sandbox without a command")
+		return
+	}
+	var req EnsureRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, (1<<20)+MaxScopeManifestBytes+(64<<10)))
+	if err := dec.Decode(&req); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := ValidateEnsureRequest(&req); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := b.Ensure(r.Context(), taskID, req)
 	if err != nil {
 		rs.writeBackendErr(w, err)
 		return

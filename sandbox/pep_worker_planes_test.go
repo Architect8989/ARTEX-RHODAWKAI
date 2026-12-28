@@ -60,6 +60,11 @@ func newPEPLifecycleFixture(t *testing.T, taskID string, pepEnabled bool) *pepLi
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
 		case r.URL.Path == "/networks/egress-net":
 			_, _ = w.Write([]byte("{}"))
+		case r.URL.Path == "/networks/capture-net":
+			// The capture network exists in PEP mode even with capture off:
+			// artex-egress-<task> joins it so the panel-side tool dialers can
+			// reach the direct-to-PEP leg (:3129).
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": map[string]string{}})
 		case r.URL.Path == "/networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
 		case strings.HasSuffix(r.URL.Path, "/connect"):
