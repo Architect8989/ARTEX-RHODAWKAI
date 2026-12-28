@@ -500,3 +500,13 @@ jobs:
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
       - run: python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
       - run: python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v
+      # The vendored 3-plane PEP (pep/): its stdlib-only hermetic suites run
+      # offline. The 120-vector chaos harness must stay ZERO-LEAKAGE OK, and
+      # the opt-in passive-intel allowlist suite (S3) pins its fail-closed
+      # default and its audit tag on both sides of the opt-in.
+      - name: PEP hermetic chaos egress suite (120 vectors)
+        working-directory: pep
+        run: python3 -m rhodawk.proxy.chaos_egress_test --mode hermetic --count 120 --seed 20261202
+      - name: PEP passive-intel allowlist suite (S3)
+        working-directory: pep
+        run: python3 -m unittest rhodawk.proxy.passive_intel_test -v

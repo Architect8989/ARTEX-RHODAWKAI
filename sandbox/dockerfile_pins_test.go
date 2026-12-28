@@ -117,6 +117,86 @@ func TestWorkerDockerfilePinsFfufMatchingMainDockerfile(t *testing.T) {
 	}
 }
 
+// S1: Dockerfile.worker must ship the same SHA-256-verified recon toolchain
+// the panel Dockerfile ships (subfinder, httpx, katana — identical versions
+// and per-arch checksums, verified with sha256sum before extraction), plus
+// ripgrep on PATH and the wordlists the recon skills name, all executable
+// under the worker's Landlock policy (exec is granted on /usr).
+func TestWorkerDockerfilePinsReconToolchainMatchingMainDockerfile(t *testing.T) {
+	parseArgs := func(path string) (string, map[string]string) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		args := map[string]string{}
+		for _, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "ARG ") {
+				continue
+			}
+			kv := strings.TrimSpace(strings.TrimPrefix(trimmed, "ARG "))
+			k, v, ok := strings.Cut(kv, "=")
+			if ok {
+				args[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		return text, args
+	}
+
+	_, mainArgs := parseArgs(filepath.Join("..", "Dockerfile"))
+	workerText, workerArgs := parseArgs(filepath.Join("..", "Dockerfile.worker"))
+
+	sha256Re := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for _, tool := range []string{"HTTPX", "SUBFINDER", "KATANA"} {
+		for _, suffix := range []string{"_VERSION", "_SHA256_AMD64", "_SHA256_ARM64"} {
+			key := tool + suffix
+			want := mainArgs[key]
+			got := workerArgs[key]
+			if want == "" {
+				t.Fatalf("Dockerfile missing ARG %s", key)
+			}
+			if got == "" {
+				t.Fatalf("Dockerfile.worker missing ARG %s", key)
+			}
+			if got != want {
+				t.Errorf("Dockerfile.worker %s = %q, want %q (matching Dockerfile)", key, got, want)
+			}
+			if strings.Contains(key, "SHA256") && !sha256Re.MatchString(got) {
+				t.Errorf("Dockerfile.worker %s = %q is not a 64-hex SHA-256 digest", key, got)
+			}
+		}
+	}
+	// The release assets are fetched with checksum verification and installed
+	// on /usr/local/bin, where the Landlock policy grants execute (/usr).
+	for _, needle := range []string{
+		"subfinder_${SUBFINDER_VERSION#v}_linux_${PD_ARCH}.zip",
+		"httpx_${HTTPX_VERSION#v}_linux_${PD_ARCH}.zip",
+		"katana_${KATANA_VERSION#v}_linux_${PD_ARCH}.zip",
+		"checksum mismatch",
+		"/usr/local/bin/subfinder",
+		"/usr/local/bin/httpx",
+		"/usr/local/bin/katana",
+		"subfinder -version",
+		"httpx -version",
+		"katana -version",
+		"rg --version",
+	} {
+		if !strings.Contains(workerText, needle) {
+			t.Errorf("Dockerfile.worker missing expected %q", needle)
+		}
+	}
+	// ripgrep comes from the Debian repo exactly like the panel image, and the
+	// wordlists dir the recon skills use stays present and readable.
+	if !strings.Contains(workerText, " ripgrep ") {
+		t.Error("Dockerfile.worker does not install ripgrep")
+	}
+	if !strings.Contains(workerText, "COPY wordlists/ /opt/wordlists/") ||
+		!strings.Contains(workerText, "RUN chmod -R a+rX /opt/wordlists") {
+		t.Error("Dockerfile.worker does not ship /opt/wordlists readable")
+	}
+}
+
 // The Skill tool's base directory and ${SKILL_DIR} name the panel skill dir,
 // and in sandbox mode the agent's Bash runs in the worker, so the worker must
 // ship skills at the panel path for skill scripts/ and references/ to resolve.

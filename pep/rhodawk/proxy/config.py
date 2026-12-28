@@ -87,6 +87,7 @@ PROXY_TRANSPORT_ENV_VARS: tuple = (
 # denylist.
 DEFAULT_PASSIVE_INTEL_HOSTS: tuple = (
     "crt.sh",
+    "api.certspotter.com",
     "web.archive.org",
     "api.github.com",
     "raw.githubusercontent.com",
@@ -357,6 +358,18 @@ class ProxyConfig:
     dns_timeout: float = 2.0
     max_cname_hops: int = 8
     fsync_audit: bool = True
+    # ── S3: opt-in read-only passive-intel allowlist (Plane 1b) ─────────
+    # Default OFF: with the switch down, every third-party intel host
+    # (crt.sh & friends) is refused exactly like any other out-of-scope
+    # host, and the 120-vector chaos suite's containment invariants hold
+    # unchanged. Opt in per deployment via $RHODAWK_PEP_PASSIVE_INTEL=1
+    # (or ProxyConfig(passive_intel_enabled=True) for hermetic tests): the
+    # PEP then permits GET/HEAD over HTTPS (:443 CONNECT only) to the fixed
+    # keyless CT/DNS allowlist, tags every allowed request ALLOW_PASSIVE_
+    # INTEL in the audit ledger, still refuses every mutation, and NEVER
+    # opens the SOCKS5 plane for these hosts. The operator overlay can
+    # still narrow the host set (allow_passive_intel=False wins).
+    passive_intel_enabled: bool = False
     # ── v2.2.0 3-Plane supervisor knobs ─────────────────────────────────
     # Plane 2 upstream resolvers (empty = derive from /etc/resolv.conf
     # non-loopback nameservers, else DEFAULT_DNS_UPSTREAM_POOL).
@@ -439,6 +452,12 @@ class ProxyConfig:
                 (env("RHODAWK_PROXY_DNS_PORT") or "53").strip()),
             socks_listen_port=int(
                 (env("RHODAWK_PROXY_SOCKS_PORT") or "1080").strip()),
+            # S3: the passive-intel allowlist is opt-in ONLY. Default off;
+            # RHODAWK_PEP_PASSIVE_INTEL=1 (true/yes/on accepted) arms it for
+            # this PEP instance. Anything else — including a typo — stays
+            # off: an env var must never be able to widen egress by accident.
+            passive_intel_enabled=(env("RHODAWK_PEP_PASSIVE_INTEL") or "")
+            .strip().lower() in ("1", "true", "yes", "on"),
         )
 
     def load_overlay(self) -> ProxyPolicyOverlay:
