@@ -7,7 +7,7 @@
 #   - the compiler runs as non-root UID/GID 10003:10003 (platform-native
 #     identity, the same pep user the PEP proxy uses);
 #   - KEYLESS platform scope fetch by construction: no credential vault
-#     (rhodawk.tools.credentials is absent from the pep bundle), no
+#     (rhodawk.tools.credentials is absent from the pep bundle since S6), no
 #     H1_USERNAME / H1_API_TOKEN / H1_TOKEN in the environment — the
 #     compiler falls back to the public HackerOne GraphQL endpoint and the
 #     arkadiyt/bounty-targets-data dumps (keyless_public auth mode). Any
@@ -39,9 +39,10 @@ WORKDIR /app
 # Install ONLY the vendored pep slice, with --no-deps: the scope compiler is
 # stdlib-only (urllib/ssl/json/csv/sqlite3) — the wider dependency set
 # (mitmproxy, dnspython, requests) belongs to the PEP proxy image, not this
-# one-shot tool image. rhodawk.tools.credentials is intentionally absent (see
-# pep/pyproject.toml): the compiler module carries the guarded ImportError
-# fallback for exactly this reduced layout and compiles keyless.
+# one-shot tool image. rhodawk.tools.credentials is intentionally absent
+# (purged with the S6 legacy-ABH cleanup, see pep/pyproject.toml): the
+# compiler module carries the guarded fallback for exactly this reduced
+# layout and compiles keyless.
 COPY pyproject.toml /app/build-src/
 COPY rhodawk /app/build-src/rhodawk
 RUN python -m pip install --no-cache-dir --no-deps /app/build-src && \

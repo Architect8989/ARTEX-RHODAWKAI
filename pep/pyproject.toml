@@ -11,27 +11,27 @@ requires-python = ">=3.10"
 # rhodawk-bounty-hunter dependency set (langgraph/langchain/ollama and the
 # LLM client stack) is deliberately NOT pulled in: pep/ vendors the minimal
 # PEP + verification surface, and every vendored module is stdlib-only at
-# its import-time hard requirements (agent.py / agent_providers.py degrade
-# cleanly without the optional LLM libraries; they are needed only by the
-# hermetic prompt-injection lab's scripted checks, which are AI-free).
+# its import-time hard requirements. The S6 purge removed the legacy
+# Agentic-Bug-Hunter runtime (rhodawk.agent / rhodawk.agent_providers /
+# rhodawk.tools.{hunt,auth_session,banner,credentials} / rhodawk.memory.*)
+# that used to need optional LLM libraries; the containment lab runs on the
+# self-contained rhodawk.proxy.pi_lab_agent module instead (AI-free,
+# stdlib-only apart from the kept rhodawk.tools.{safe_http,prompt_safety,
+# scope_checker} slice).
 dependencies = [
     "requests>=2.34.2",
     "mitmproxy>=10.0.0",
     "dnspython>=2.6.0",
 ]
 license = { text = "AGPL-3.0" }
-# NOTE: the five vendored subpackages are packaged. Stage 4 (PR19) adds
-# rhodawk.memory plus the rhodawk.agent / rhodawk.agent_providers /
-# rhodawk._compat modules and the rhodawk.tools.{prompt_safety,banner,hunt,
-# auth_session,credentials} slice the vendored prompt-injection containment
-# lab (rhodawk.proxy.prompt_injection_lab) runs against — the same
-# stdlib-only discipline as the proxy slice.
+# NOTE: the vendored packages below are shipped. S6 removed
+# rhodawk.memory entirely and relocated the one authoritative redactor the
+# lab's session persistence needs to rhodawk.redaction.
 
 [tool.setuptools]
 packages = [
     "rhodawk",
     "rhodawk.contracts",
-    "rhodawk.memory",
     "rhodawk.tools",
     "rhodawk.proxy",
 ]

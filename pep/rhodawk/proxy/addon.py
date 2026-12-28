@@ -488,15 +488,11 @@ def run_local_proxy(config: ProxyConfig) -> int:
         # PEP un-overlaid (the lab allow-path's loopback relaxation never
         # reached Gate 6).
         overrides["RHODAWK_PROXY_POLICY_FILE"] = str(config.policy_path)
-    try:
-        from rhodawk.tools.credentials import safe_scanner_env
-        env = safe_scanner_env(overrides)
-    except ImportError:
-        # FAIL CLOSED: never fall back to the raw os.environ. The strict
-        # minimal allowlist carries OS basics + RHODAWK_* wiring only, so a
-        # missing credentials module can never leak operator secrets into
-        # the proxy child.
-        env = strict_minimal_env(overrides)
+    # S6: the legacy rhodawk.tools.credentials vault module is purged; the
+    # child environment is always the strict minimal allowlist. FAIL CLOSED
+    # by construction: never raw os.environ — OS basics + RHODAWK_* wiring
+    # only, so operator secrets can never leak into the proxy child.
+    env = strict_minimal_env(overrides)
 
     proc = subprocess.Popen(cmd, env=env, start_new_session=True)
 
