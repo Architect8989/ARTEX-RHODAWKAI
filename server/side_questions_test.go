@@ -21,6 +21,18 @@ import (
 	"github.com/Rhodawk-AI/platform/sidequestion"
 )
 
+func TestSideModelTimeoutIdentity(t *testing.T) {
+	cfg := agent.Config{Format: "openai", BaseURL: "https://model.example/v1", Model: "example", Stream: true, ExtraBody: "{}"}
+	// Identity of this profile before per-profile timeouts were introduced.
+	const legacy = "c6c2b8822015d7051a3dfeacf7b628716e11aac33dd5ceba78eeb38abac0fa01"
+	for _, timeout := range []time.Duration{0, 10 * time.Minute, 90 * time.Second, -time.Second} {
+		cfg.RequestTimeout = timeout
+		if got := sideModel(cfg, 1, "example").Identity; got != legacy {
+			t.Errorf("timeout %s changed the saved identity to %s", timeout, got)
+		}
+	}
+}
+
 type sideHTTPProvider struct {
 	started chan llm.CompletionRequest
 	release chan struct{}
@@ -399,7 +411,7 @@ func TestSideCheckpointPersistsBeforeAdmissionAndRestart(t *testing.T) {
 	if err != nil || restored == nil {
 		t.Fatal("restart missing snapshot")
 	}
-	if _, err = restarted.sideProvider(restored.Model); err != nil {
+	if _, _, err = restarted.sideProvider(restored.Model); err != nil {
 		t.Fatal(err)
 	}
 	if req, err := sidequestion.CloneRequest(restored.Request); err != nil || llm.MessagesForAPI(req.Messages)[0].Text() != "live checkpoint" {
@@ -427,19 +439,19 @@ func TestSideRejectsDeletedOrChangedCachedProfile(t *testing.T) {
 	}
 	f.s.provByProfile = map[int64]*provEntry{id: {prov: f.provider, cfg: cfg}}
 	model := sideModel(cfg, id, p.Name)
-	if _, err = f.s.sideProvider(model); err != nil {
+	if _, _, err = f.s.sideProvider(model); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = f.m.pg.Exec(`UPDATE llm_profiles SET model='changed' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.s.sideProvider(model); err == nil {
+	if _, _, err = f.s.sideProvider(model); err == nil {
 		t.Fatal("cached profile bypassed model identity check")
 	}
 	if err = f.m.pg.DeleteProfile(id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.s.sideProvider(model); err == nil {
+	if _, _, err = f.s.sideProvider(model); err == nil {
 		t.Fatal("deleted profile remained usable from cache")
 	}
 }

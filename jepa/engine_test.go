@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -484,6 +485,82 @@ func TestAdviseHoldsAConfidentUselessCallOnce(t *testing.T) {
 	}
 }
 
+// Concurrent workers asking about the same call at the same time must still
+// hold it at most once and consume only one hold from the task budget.
+func TestAdviseConcurrentIdenticalCallsHoldOnce(t *testing.T) {
+	const workers = 4
+	arrived := make(chan struct{}, workers)
+	release := make(chan struct{})
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		arrived <- struct{}{}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(scoreResponse{
+			V:         WireVersion,
+			ModelInfo: ModelInfo{Model: "test-model", Trained: true},
+			Scores:    []Score{{Shift: 0.02, Uncertainty: 0.1, PNoop: 0.95}},
+		})
+	}))
+	defer srv.Close()
+
+	rec := newRecorder(7)
+	e := testEngine(t, ModeActive, srv.URL, newClock(), rec.hooks())
+	ctx := context.Background()
+
+	type res struct {
+		adv Advice
+		ok  bool
+	}
+	results := make([]res, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			adv, ok := e.Advise(ctx, testCall("/api/me"))
+			results[i] = res{adv: adv, ok: ok}
+		}(i)
+	}
+	for range workers {
+		<-arrived
+	}
+	close(release)
+	wg.Wait()
+
+	held := 0
+	for i, r := range results {
+		if !r.ok {
+			t.Fatalf("worker %d: ok=false, want true", i)
+		}
+		if r.adv.Hold {
+			held++
+			if r.adv.Code != CodePredictedNoop {
+				t.Fatalf("worker %d: held code = %q, want %q", i, r.adv.Code, CodePredictedNoop)
+			}
+		} else if r.adv.Code != "" {
+			t.Fatalf("worker %d: unheld call carried code %q", i, r.adv.Code)
+		}
+	}
+	if held != 1 {
+		t.Fatalf("concurrent identical calls held = %d, want 1", held)
+	}
+
+	e.mu.Lock()
+	taskHolds := e.tasks[1].holds
+	e.mu.Unlock()
+	if taskHolds != 1 {
+		t.Fatalf("task holds = %d, want 1", taskHolds)
+	}
+	if got := rec.stored(e, 1).Counters; got.Advised != workers || got.PrunedNoop != 1 || got.PrunedBlock != 0 {
+		t.Fatalf("stored counts = %+v, want Advised=%d PrunedNoop=1 PrunedBlock=0", got, workers)
+	}
+	if _, ok := e.Advise(ctx, testCall("/api/me")); ok || hits.Load() != workers {
+		t.Fatalf("subsequent repeat: ok=%v hits=%d, want ok=false hits=%d", ok, hits.Load(), workers)
+	}
+}
+
 // A model that would hold every call costs a task a bounded number of them:
 // past that, the task's calls are no longer put to the service.
 func TestAdviseHoldsABoundedNumberOfCallsOfATask(t *testing.T) {
@@ -556,5 +633,83 @@ func TestStatusNeverHoldsTheToken(t *testing.T) {
 	e.Status(context.Background())
 	if svc.hits.Load() != calls {
 		t.Fatal("a second status in a row asked the service again")
+	}
+}
+
+// A first answer of a new route is notable only when its status or its
+// headers carry a state signal: a plain 400 or 404 page is noise.
+func TestNewRouteNoiseIsFilteredAndCounted(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		headers    []Header
+		wantSignal bool
+	}{
+		{"generic 400", 400, nil, false},
+		{"generic 404", 404, nil, false},
+		{"404 with set-cookie", 404, hdr("Set-Cookie", "sid=1; Path=/"), true},
+		{"404 with location", 404, hdr("Location", "/login"), true},
+		{"404 with www-authenticate", 404, hdr("WWW-Authenticate", `Basic realm="admin"`), true},
+		{"200", 200, nil, true},
+		{"301", 301, nil, true},
+		{"401", 401, nil, true},
+		{"403", 403, nil, true},
+		{"500", 500, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newFakeService(t)
+			rec := newRecorder(7)
+			e := testEngine(t, ModeShadow, svc.URL, newClock(), rec.hooks())
+			svc.set(Score{Uncertainty: 0.1}, 5)
+
+			e.process([]Exchange{exchange("700-0001", 1, "/home", 200, bodyA)})
+			x := exchange("700-0002", 1, "/new", tc.status, []byte("not found"))
+			x.MIME, x.Headers = "text/plain", append(hdr("Content-Type", "text/plain"), tc.headers...)
+			e.process([]Exchange{x})
+
+			want := 0
+			if tc.wantSignal {
+				want = 1
+			}
+			if got := rec.count(); got != want {
+				t.Fatalf("signals = %d, want %d", got, want)
+			}
+			s := e.Status(t.Context())
+			if s.Totals.Suppressed != rec.stored(e, 1).Counters.Suppressed {
+				t.Fatalf("status suppressed = %d, stored = %d", s.Totals.Suppressed, rec.stored(e, 1).Counters.Suppressed)
+			}
+			if tc.wantSignal {
+				if s.SuppressedReasons[suppressNewRouteNoise] != 0 || s.SuppressedReasons[suppressNoShift] != 1 {
+					t.Fatalf("suppressed reasons = %v", s.SuppressedReasons)
+				}
+			} else if s.SuppressedReasons[suppressNewRouteNoise] != 1 || s.SuppressedReasons[suppressNoShift] != 1 {
+				t.Fatalf("suppressed reasons = %v", s.SuppressedReasons)
+			}
+		})
+	}
+}
+
+// Status exposes every suppression reason in memory, including those not
+// hit yet, and the JSON payload carries the breakdown without a database.
+func TestStatusExposesSuppressedReasonBreakdown(t *testing.T) {
+	svc := newFakeService(t)
+	rec := newRecorder(7)
+	e := testEngine(t, ModeShadow, svc.URL, newClock(), rec.hooks())
+	svc.set(Score{Uncertainty: 0.1}, 5)
+	e.process([]Exchange{exchange("710-0001", 1, "/home", 200, bodyA)})
+
+	s := e.Status(t.Context())
+	if s.Totals.Suppressed != 1 || s.SuppressedReasons[suppressNoShift] != 1 || len(s.SuppressedReasons) != len(suppressReasons) {
+		t.Fatalf("status = %+v", s)
+	}
+	for _, reason := range suppressReasons {
+		if _, ok := s.SuppressedReasons[reason]; !ok {
+			t.Fatalf("reason %q missing from status: %v", reason, s.SuppressedReasons)
+		}
+	}
+	raw, err := json.Marshal(s)
+	if err != nil || !bytes.Contains(raw, []byte(`"suppressed_reasons"`)) || !bytes.Contains(raw, []byte(`"no_shift":1`)) {
+		t.Fatalf("status JSON = %s (%v)", raw, err)
 	}
 }

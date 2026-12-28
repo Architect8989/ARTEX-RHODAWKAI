@@ -286,3 +286,21 @@ func cloneArgs(m map[string]any) map[string]any {
 	}
 	return out
 }
+
+func TestUpstreamToolRegistration(t *testing.T) {
+	e := &Engine{}
+	for _, tool := range []string{"artex_list_companies", "artex_list_finding_retests", "artex_list_active_retests"} {
+		if d := e.Evaluate(tool, map[string]any{}); !d.Allowed || d.Code != CodeAllowed {
+			t.Errorf("read-only tool %s denied: %+v", tool, d)
+		}
+	}
+	// artex_set_finding_status: approval-only gate, no scope gate.
+	args := map[string]any{"finding_id": "9", "status": "fixed"}
+	if d := e.Evaluate("artex_set_finding_status", args); d.Allowed || d.Code != CodeApprovalRequired {
+		t.Errorf("set_finding_status without approve must be APPROVAL_REQUIRED: %+v", d)
+	}
+	withApprove := map[string]any{"finding_id": "9", "status": "fixed", "approve": true}
+	if d := e.Evaluate("artex_set_finding_status", withApprove); !d.Allowed || d.Code != CodeAllowed {
+		t.Errorf("set_finding_status with approve denied: %+v", d)
+	}
+}

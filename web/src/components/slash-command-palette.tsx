@@ -125,7 +125,7 @@ export function SlashCommandPalette({
                     role="option"
                     aria-selected={active === index}
                     className={cn(
-                      "flex w-full flex-col gap-0.5 rounded-md px-2 py-2 text-left hover:bg-accent",
+                      "flex w-full flex-col gap-0.5 rounded-md px-2 py-2 text-start hover:bg-accent",
                       active === index && "bg-accent",
                     )}
                     onMouseDown={(event) => event.preventDefault()}
@@ -137,7 +137,7 @@ export function SlashCommandPalette({
                       {command.args && (
                         <span className="truncate font-mono text-muted-foreground text-xs">{command.args}</span>
                       )}
-                      <span className="ml-auto shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                      <span className="ms-auto shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                         {CATEGORY_LABELS[category]}
                       </span>
                     </span>

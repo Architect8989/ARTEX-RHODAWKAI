@@ -22,6 +22,7 @@ var noTargetTools = strSet(
 	"dnslog",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
+	"path_access",    // filesystem grant request; the path is not a network target
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
@@ -32,19 +33,22 @@ var noTargetTools = strSet(
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
-	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "record_coverage",
+	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
+	"cve_lookup",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
 	"list_task_worker_traces", "search_task_worker_traces", "get_task_node_detail",
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
+	"set_finding_status",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
+	"ghidra_summary", "ghidra_imports", "ghidra_xrefs", "ghidra_jobs", "ghidra_cancel",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// noa context compaction: the input is a summary of the block, and the hosts
@@ -108,13 +112,13 @@ func extractDeclared(toolName string, input []byte) targetList {
 			out.urls = append(out.urls, strings.TrimSpace(u))
 		}
 	case "Bash", "shell_open", "Monitor":
-		out.scan(declaredFields(input).Command)
+		out.scanCommand(declaredFields(input).Command)
 	case "shell_send":
 		f := declaredFields(input)
-		out.scan(f.Text)
-		out.scan(f.Paste)
+		out.scanCommand(f.Text)
+		out.scanCommand(f.Paste)
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
-			out.scan(decoded)
+			out.scanCommand(decoded)
 		}
 	default:
 		out.scanStrings(input)
@@ -126,10 +130,15 @@ func extractDeclared(toolName string, input []byte) targetList {
 type declaredInput struct {
 	URL     string   `json:"url"`
 	Command string   `json:"command"`
+	Code    string   `json:"code"`
 	Text    string   `json:"text"`
 	Paste   string   `json:"paste"`
 	Hex     []string `json:"hex"`
 }
+
+// DecodeShellHex returns the bytes that the hex field of a shell_send call
+// types into the session, skipping the tokens that do not parse.
+func DecodeShellHex(hexArgs []string) string { return decodeDeclaredHex(hexArgs) }
 
 func decodeDeclaredHex(hexArgs []string) string {
 	if len(hexArgs) == 0 {
@@ -249,6 +258,9 @@ var (
 // scan reads the targets of one string with the command-string rules. Each
 // form is blanked once it is read, so a later rule never reads part of it again.
 func (l *targetList) scan(s string) {
+	if filtered, ok := blankNonRoutingHeaderValues(s); ok {
+		s = filtered
+	}
 	l.scanWithDepth(s, 0)
 }
 

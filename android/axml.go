@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"strings"
 	"unicode/utf16"
 )
 
@@ -16,8 +15,6 @@ import (
 const (
 	resChunkStringPool  = 0x0001
 	resChunkXML         = 0x0003
-	resChunkStartNS     = 0x0100
-	resChunkEndNS       = 0x0101
 	resChunkStartElem   = 0x0102
 	resChunkEndElem     = 0x0103
 	resChunkCDATA       = 0x0104
@@ -364,6 +361,12 @@ func androidAttrName(resID uint32) string {
 		return "readPermission"
 	case 0x01010008:
 		return "writePermission"
+	case 0x01010009:
+		return "protectionLevel"
+	case 0x0101000a:
+		return "permissionGroup"
+	case 0x0101000b:
+		return "sharedUserId"
 	case 0x0101000e:
 		return "enabled"
 	case 0x0101000f:
@@ -374,10 +377,16 @@ func androidAttrName(resID uint32) string {
 		return "taskAffinity"
 	case 0x01010018:
 		return "authorities"
+	case 0x0101001b:
+		return "grantUriPermissions"
 	case 0x0101001c:
 		return "priority"
 	case 0x0101001d:
 		return "launchMode"
+	case 0x01010024:
+		return "value"
+	case 0x01010025:
+		return "resource"
 	case 0x01010026:
 		return "mimeType"
 	case 0x01010027:
@@ -402,10 +411,18 @@ func androidAttrName(resID uint32) string {
 		return "targetSdkVersion"
 	case 0x01010272:
 		return "testOnly"
+	case 0x0101027f:
+		return "backupAgent"
 	case 0x01010280:
 		return "allowBackup"
+	case 0x01010473:
+		return "fullBackupOnly"
+	case 0x010104eb:
+		return "fullBackupContent"
 	case 0x010104ec:
 		return "usesCleartextTraffic"
+	case 0x010104ee:
+		return "autoVerify"
 	case 0x01010527:
 		return "networkSecurityConfig"
 	}
@@ -421,17 +438,4 @@ func walkXML(n *xmlNode, fn func(*xmlNode)) {
 	for _, k := range n.Kids {
 		walkXML(k, fn)
 	}
-}
-
-// findChild returns the first direct child whose tag matches, case-insensitively.
-func findChild(n *xmlNode, tag string) *xmlNode {
-	if n == nil {
-		return nil
-	}
-	for _, k := range n.Kids {
-		if strings.EqualFold(k.Tag, tag) {
-			return k
-		}
-	}
-	return nil
 }
