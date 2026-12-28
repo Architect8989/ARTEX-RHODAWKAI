@@ -191,7 +191,7 @@ func TestParseScopePatternUnusableFailsClosed(t *testing.T) {
 		t.Fatalf("an unusable pattern must be flagged, got %+v", p)
 	}
 	allowed := compileScopePatterns([]string{"*.acme.example", "10.0.0.0/24", "api.acme.example:8443", "junk!!"})
-	if allowed[0].wild || allowed[0].isIP {
+	if !allowed[0].wild || allowed[0].isIP {
 		t.Fatalf("wildcard parse: %+v", allowed[0])
 	}
 	if !allowed[1].isIP || allowed[1].ipNet.String() != "10.0.0.0/24" {
