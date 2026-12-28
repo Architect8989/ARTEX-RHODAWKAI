@@ -1,6 +1,6 @@
 module github.com/Rhodawk-AI/platform
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/Autumn-27/norma v0.4.11
