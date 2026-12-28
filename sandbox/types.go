@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -194,6 +196,19 @@ func ProxyName(taskID string) string { return "artex-egress-" + taskID }
 // which does not answer Docker-internal names.
 func PEPName(taskID string) string { return "artex-pep-" + taskID }
 
+// PEPPanelProxyURL is the panel-reachable HTTP proxy endpoint whose upstream
+// chain is the task's PEP: the task egress proxy by its stable container name
+// (resolvable on capture-net, the one network the panel shares with task
+// proxies) on its HTTP/CONNECT port. In PEP mode the egress proxy never joins
+// egress-net and ARTEX_UPSTREAM_PROXY pins its every upstream hop to
+// artex-pep-<task>:8080 (Plane 1), so traffic sent here is enforced and
+// audited by the PEP exactly like worker traffic. The panel-side tool dialers
+// (WebFetch, wire tools) route through this endpoint in PEP mode and fail
+// closed (PEP_REQUIRED_UNAVAILABLE) while no endpoint is bound.
+func PEPPanelProxyURL(taskID string) string {
+	return "http://" + net.JoinHostPort(ProxyName(taskID), strconv.Itoa(DefaultProxyPort))
+}
+
 // Typed client / runner errors.
 var (
 	ErrRunnerUnavailable = errors.New("sandbox runner unavailable")
@@ -328,6 +343,20 @@ type ExecResponse struct {
 	// which grows whenever its address can change. 0 (an older runner) means
 	// unknown.
 	ProxyRevision int64 `json:"proxy_revision,omitempty"`
+	// PEPEnabled reports that this runner provisions the per-task 3-plane PEP
+	// (artex-pep-<task>, ARTEX_PEP_IMAGE set): PEP mode is ACTIVE and every
+	// task egress hop is enforced by the PEP's sealed manifest. The panel uses
+	// this to fail panel-side tool egress closed (PEP_REQUIRED_UNAVAILABLE)
+	// while no PEP-chaining endpoint is bound for a task. False (an older
+	// runner, or PEP mode disabled) keeps the pre-PEP panel behavior.
+	PEPEnabled bool `json:"pep_enabled,omitempty"`
+	// PEPProxyURL is the HTTP proxy endpoint the PANEL can dial so its own
+	// tool traffic (WebFetch, wire tools) traverses the same enforcement
+	// chain as the worker: the task's egress proxy, whose only upstream in
+	// PEP mode is artex-pep-<task>:8080 (Plane 1, sealed scope manifest,
+	// audit_chain.jsonl). Empty means no panel-reachable PEP-chaining
+	// endpoint is bound — under PEPEnabled the panel fails closed.
+	PEPProxyURL string `json:"pep_proxy_url,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.
@@ -376,6 +405,11 @@ type HealthResponse struct {
 	Docker  bool     `json:"docker"`
 	Workers int      `json:"workers"`
 	TaskIDs []string `json:"task_ids,omitempty"`
+	// PEPEnabled reports that this runner provisions the per-task 3-plane PEP
+	// for every task (ARTEX_PEP_IMAGE set). The panel records it so
+	// panel-side tool egress (WebFetch, wire tools, shared browser) fails
+	// closed when a task has no bound PEP-chaining endpoint yet.
+	PEPEnabled bool `json:"pep_enabled,omitempty"`
 	// Opaque identities for conditional idle cleanup.
 	TaskGenerations map[string]string `json:"task_generations,omitempty"`
 	InventoryStatus string            `json:"inventory_status,omitempty"`

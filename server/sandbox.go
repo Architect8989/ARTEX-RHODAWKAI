@@ -85,6 +85,11 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 	if !h.OK || !h.Docker {
 		return fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
 	}
+	// L1/P18-1/S5: record whether the runner provisions the per-task PEP. With
+	// PEP mode active, panel-side tool egress routes through the task's
+	// PEP-chaining endpoint and fails closed (PEP_REQUIRED_UNAVAILABLE) while a
+	// task has none bound, and the shared browser MCP is refused outright.
+	sandbox.SetPEPModeEnabled(h.PEPEnabled)
 	return nil
 }
 

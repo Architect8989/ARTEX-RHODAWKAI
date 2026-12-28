@@ -470,6 +470,12 @@ func (b *DockerBackend) LandlockMode() string {
 	return b.cfg.Landlock
 }
 
+// PEPEnabled reports whether this backend provisions the per-task 3-plane PEP
+// for every task (ARTEX_PEP_IMAGE set, PR3). The panel reads it from the
+// runner health so panel-side tool egress fails closed while a task has no
+// bound PEP-chaining endpoint (PEP_REQUIRED_UNAVAILABLE).
+func (b *DockerBackend) PEPEnabled() bool { return b.cfg.PEPImage != "" }
+
 // WorkerCount returns the number of tracked task workers.
 func (b *DockerBackend) WorkerCount() int {
 	b.mu.Lock()
@@ -2882,6 +2888,17 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 	resp.ProxyRevision = tc.proxyStarted
 	tc.proxyMu.Unlock()
+	// PEP mode (L1): report the panel-dialable PEP-chaining endpoint. The
+	// task's egress proxy is the one panel-reachable hop whose upstream chain
+	// is exclusively the per-task PEP (artex-pep-<task>:8080): in PEP mode the
+	// egress proxy never joins egress-net and every upstream connection is
+	// pinned to the PEP's sealed-manifest Plane 1. The panel routes its own
+	// tool traffic (WebFetch, wire tools) through this endpoint and fails
+	// closed (PEP_REQUIRED_UNAVAILABLE) while a task has none bound.
+	if b.cfg.PEPImage != "" {
+		resp.PEPEnabled = true
+		resp.PEPProxyURL = PEPPanelProxyURL(taskID)
+	}
 	if err != nil && replaced && ctx.Err() == nil {
 		// This command did not fail on its own and the runner is not broken:
 		// the cleanup of another command had already removed the worker.

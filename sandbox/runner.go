@@ -148,6 +148,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
 	}
+	if reporter, ok := rs.backend.(interface{ PEPEnabled() bool }); ok {
+		resp.PEPEnabled = reporter.PEPEnabled()
+	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
 		return

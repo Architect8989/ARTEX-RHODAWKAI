@@ -326,7 +326,16 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
 	}
-	if c.workerCommand && !c.direct && !DirectHop(c.ctx) {
+	if OwnProxyHop(c.ctx) {
+		// A dial the sandbox scope dialer itself makes to the task's own
+		// PEP-chaining endpoint (L1/P18-1): infrastructure the runner reported
+		// for the dial's own task, never a tool-named target. Only the task's
+		// own-proxy keys apply; the block rules above already ran and still
+		// win over any exemption.
+		for _, key := range ownProxyExemptions(c.ctx, c.ref) {
+			ex.derived[key] = true
+		}
+	} else if c.workerCommand && !c.direct && !DirectHop(c.ctx) {
 		for _, key := range i.workerCommandExemptions(c.ctx, c.ref) {
 			ex.derived[key] = true
 		}
