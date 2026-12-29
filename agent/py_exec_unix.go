@@ -3,6 +3,8 @@
 package agent
 
 import (
+	"bytes"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -41,12 +43,14 @@ func startPyProc(python []string, cwd string, env []string, out *os.File) (*pyPr
 		channel.Close()
 		return nil, err
 	}
-	p := &pyProc{pid: cmd.Process.Pid, channel: channel.(*net.UnixConn), dead: make(chan struct{})}
+	p := &pyProc{pid: cmd.Process.Pid, channel: channel.(*net.UnixConn), dead: make(chan struct{}), live: cmd.Process}
 	go func() {
 		_ = cmd.Wait()
+		// dead closes FIRST: once the kernel reaped the process, ended() must
+		// not report it running, whatever the rest of the cleanup schedules.
+		close(p.dead)
 		killGroup(p.pid) // what the code left in the background goes with it
 		channel.Close()
-		close(p.dead)
 	}()
 	return p, nil
 }
@@ -60,4 +64,20 @@ func (p *pyProc) send(line []byte, out *os.File) {
 // killGroup kills the process group that pid leads.
 func killGroup(pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
+}
+
+// pyProcKernelAlive reports whether the kernel still accounts the interpreter
+// process: false once it is reaped (no /proc entry, kill -> ESRCH) or sits as
+// a zombie waiting for the reaper goroutine. A zombie can take no request, so
+// pyProc.ended treats it as ended.
+func pyProcKernelAlive(pid int) bool {
+	if err := syscall.Kill(pid, 0); err != nil {
+		return false // ESRCH: reaped and gone
+	}
+	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		if i := bytes.IndexByte(stat, ')'); i >= 0 && i+2 < len(stat) {
+			return stat[i+2] != 'Z' // state field: 'Z' = zombie, unreaped
+		}
+	}
+	return true // probe inconclusive: assume alive
 }

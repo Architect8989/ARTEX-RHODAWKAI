@@ -282,6 +282,14 @@ func (e *stallEscalation) apply(sel *taskLLMSelection) bool {
 	}
 	sel.provider, sel.retry, sel.escalation = prov, cfg.Retry, e
 	sel.sourceID, sel.healthProfileID = e.profileID, e.profileID
+	// PR21: the escalated provider passes the same USD hard-breaker gate as
+	// the binding/chain/global paths in taskLLMRuntime.currentFor. Without
+	// this wrap an escalated turn dispatches raw: it never runs
+	// CheckBeforeTurn, never books to usd_ledger, and a task already over
+	// its hard cap could keep spending through stall escalation.
+	if e.task != nil {
+		sel.provider = e.s.usdGateWrap(e.task.ID, e.profileID, cfg, prov)
+	}
 	return true
 }
 

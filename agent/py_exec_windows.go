@@ -13,3 +13,6 @@ func startPyProc([]string, string, []string, *os.File) (*pyProc, error) {
 func (p *pyProc) send([]byte, *os.File) {}
 
 func killGroup(int) {}
+
+// pyProcKernelAlive is unreachable on Windows: startPyProc refuses there.
+func pyProcKernelAlive(int) bool { return false }

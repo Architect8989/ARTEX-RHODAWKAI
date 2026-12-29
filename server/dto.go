@@ -44,7 +44,9 @@ type TaskDTO struct {
 	PinnedAt            string             `json:"pinned_at,omitempty"`
 	Description         string             `json:"description"`
 	Goal                string             `json:"goal"`
-	Status              string             `json:"status"` // created | running | paused | done | failed
+	GoalTruncated       bool               `json:"goal_truncated,omitempty"` // only with GET /api/tasks?goal=excerpt: goal is cut
+	GoalHash            string             `json:"goal_hash,omitempty"`      // with goal_truncated: identifies the full goal
+	Status              string             `json:"status"`                   // created | running | paused | done | failed
 	CreatedAt           string             `json:"created_at"`
 	CreatedUnix         int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
 	CompletedAt         string             `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
@@ -68,11 +70,12 @@ type TaskDTO struct {
 	CompanyIDs          []int64            `json:"company_ids"`
 	CoverageEnabled     bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	TaskMode            string             `json:"task_mode"`
+	WorkerMemoryProfile string             `json:"worker_memory_profile"`
 	CoverageProfile     string             `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
 	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
-	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
+	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; off (false) by default (P18-2 explicit operator opt-in), editable mid-run
 	// Scope authority (PR8): the bound compiled manifest (scope_manifests) XOR
 	// the recorded operator opt-out; both empty = legacy unscoped task.
 	ScopeManifestID   string `json:"scope_manifest_id,omitempty"`
@@ -171,7 +174,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		Pinned:              lifecycle.PinnedAt > 0,
 		PinnedAt:            completedRFC(lifecycle.PinnedAt),
 		Description:         t.Description,
-		Goal:                t.Goal,
+		Goal:                t.goalSnapshot(),
 		Status:              status,
 		CreatedAt:           rfc3339(time.Unix(t.CreatedAt, 0)),
 		CreatedUnix:         t.CreatedAt,
@@ -189,17 +192,20 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CompanyIDs:          lifecycle.CompanyIDs,
 		CoverageEnabled:     t.CoverageEnabled,
 		TaskMode:            t.TaskMode,
+		WorkerMemoryProfile: t.WorkerMemoryProfile,
 		CoverageProfile:     t.CoverageProfile,
 		CoverageRiskClasses: t.CoverageRiskClasses,
-		PlanQuietMode:       t.PlanQuietMode,
+		PlanQuietMode:       lifecycle.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
 		Turbo:               t.turbo.Load(),
-		ScopeManifestID:     t.ScopeManifestID,
-		ScopeOptOut:         t.ScopeOptOut,
-		ScopeOptOutReason:   t.ScopeOptOutReason,
-		ScopeOptOutBy:       t.ScopeOptOutBy,
-		ScopeOptOutAt:       unixOrEmpty(t.ScopeOptOutAt),
-		MaxCostUSD:          t.MaxCostUSD,
+		// PR21: scope authority + USD cap mirror under lifecycleMu; read the
+		// lifecycle snapshot so concurrent metadata patches never race the DTO.
+		ScopeManifestID:   lifecycle.ScopeManifestID,
+		ScopeOptOut:       lifecycle.ScopeOptOut,
+		ScopeOptOutReason: lifecycle.ScopeOptOutReason,
+		ScopeOptOutBy:     lifecycle.ScopeOptOutBy,
+		ScopeOptOutAt:     unixOrEmpty(lifecycle.ScopeOptOutAt),
+		MaxCostUSD:        lifecycle.MaxCostUSD,
 	}
 }
 

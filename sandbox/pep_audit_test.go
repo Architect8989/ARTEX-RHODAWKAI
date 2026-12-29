@@ -11,8 +11,8 @@ package sandbox
 //     fail BOTH runtimes with the SAME 1-based failed_line;
 //   - truncated JSON, a deleted middle line, reordered entries must fail
 //     both (failed_line compared where Python's shape matches);
-//   - a 0-byte ledger fails closed in Go (Python's "valid empty chain" is
-//     deliberately NOT mirrored — see pep_audit.go's divergence note).
+//   - a 0-byte ledger fails closed in BOTH runtimes (PR21 removed Python's
+//     old "valid empty chain" divergence — see pep_audit.go's parity note).
 
 import (
 	"bytes"
@@ -362,8 +362,16 @@ func TestPEPAuditCorruptionFailsClosedGoAndPython(t *testing.T) {
 		if goRes.Entries != 0 || goRes.Error == "" {
 			t.Fatalf("0-byte result shape wrong: %+v", goRes)
 		}
-		// Python treats an empty chain as valid — the documented divergence;
-		// do NOT compare against Python here (pep_audit.go file comment).
+		// PR21 parity: Python's verifier fails closed on the same ledger with
+		// the same "no BOOT entry" refusal (previously it accepted an empty
+		// chain — the removed divergence).
+		py := auditPythonVerify(t, empty)
+		if py["valid"] != false || py["total_entries"] != float64(0) {
+			t.Fatalf("python must fail closed on a 0-entry ledger: %v", py)
+		}
+		if !strings.Contains(py["error"].(string), "no BOOT entry") {
+			t.Fatalf("python zero-entry error must name the missing BOOT entry: %v", py["error"])
+		}
 	})
 }
 

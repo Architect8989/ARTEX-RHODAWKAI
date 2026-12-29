@@ -141,6 +141,7 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	// compiled manifest, the same sealed bytes an exec carries — otherwise
 	// an MCP call would re-stage a legacy recompiled manifest over it.
 	req.ScopeManifestBytes, req.ScopeManifestSHA256 = info.ScopeManifestBytes, info.ScopeManifestSHA256
+	req.WorkerMemoryProfile = sandbox.WireWorkerMemoryProfile(info.WorkerMemoryProfile)
 	if c.executor != nil {
 		req.Capture = c.executor.CaptureState()
 	}
