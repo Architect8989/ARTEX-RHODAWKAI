@@ -3,6 +3,8 @@
 package agent
 
 import (
+	"bytes"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -60,4 +62,20 @@ func (p *pyProc) send(line []byte, out *os.File) {
 // killGroup kills the process group that pid leads.
 func killGroup(pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
+}
+
+// pyProcKernelAlive reports whether the kernel still accounts the interpreter
+// process: false once it is reaped (no /proc entry, kill -> ESRCH) or sits as
+// a zombie waiting for the reaper goroutine. A zombie can take no request, so
+// pyProc.ended treats it as ended.
+func pyProcKernelAlive(pid int) bool {
+	if err := syscall.Kill(pid, 0); err != nil {
+		return false // ESRCH: reaped and gone
+	}
+	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		if i := bytes.IndexByte(stat, ')'); i >= 0 && i+2 < len(stat) {
+			return stat[i+2] != 'Z' // state field: 'Z' = zombie, unreaped
+		}
+	}
+	return true // probe inconclusive: assume alive
 }

@@ -600,8 +600,16 @@ func (p *pyProc) ended() bool {
 	case <-p.dead:
 		return true
 	default:
-		return p.killed.Load()
 	}
+	if p.killed.Load() {
+		return true
+	}
+	// The reaper goroutine that closes dead can lag a loaded scheduler behind
+	// the kernel: the process may already be reaped (ESRCH) or sit unreaped as
+	// a zombie while dead is still open. Either way no request can reach it —
+	// a call that reuses the session now would fail with "the interpreter
+	// ended while the code ran" instead of starting a fresh one (PR21 CI).
+	return !pyProcKernelAlive(p.pid)
 }
 
 func (p *pyProc) kill() {
