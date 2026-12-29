@@ -109,13 +109,13 @@ test("scopeErrorChanged renders the 422 callout and scope edits retract it", () 
 });
 
 test("taskCreated resets scope fields and the scope error", () => {
-  const s = reduce([
+  const draft = reduce([
     { type: "openChanged", open: true },
     { type: "scopeManifestsLoaded", manifests: [{ id: "m1", program_handle: "acme" }] },
     { type: "formFieldChanged", patch: { scopeManifestId: "m1", maxCostUsd: "25" } },
     { type: "scopeErrorChanged", error: "SCOPE_REQUIRED" },
-    { type: "taskCreated" },
   ]);
+  const s = reduce([{ type: "taskCreated", submitted: draft.form }], draft);
   assert.equal(s.open, false);
   assert.equal(s.form.scopeManifestId, "");
   assert.equal(s.form.maxCostUsd, "");

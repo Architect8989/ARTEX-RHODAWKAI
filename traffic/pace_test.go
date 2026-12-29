@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/Rhodawk-AI/platform/egress"
-	"github.com/Rhodawk-AI/platform/internal/testnet"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
