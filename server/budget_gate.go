@@ -14,10 +14,13 @@ package server
 //                 one budget_breach activity on the task stream, exec ctx cancelled
 //      warning:   one budget_warning activity at the 80% crossing
 //
-// Unpriced profiles book $0.00 rows (cost is computed only when a price is
-// set — the same convention as the EUR projection) and therefore never trip
-// the breaker from their own spend; the breaker still gates on the task's
-// recorded ledger balance.
+// Unpriced profiles are metered at the conservative ceiling rates (P1/L2,
+// UNPRICED_MODEL_PROFILE): a custom/OpenAI-compatible profile without positive
+// per-1M pricing books non-zero rows so a runaway task trips the USD breaker
+// deterministically instead of burning unlimited credit at $0.00. Only a
+// profile whose operator explicitly set allow_zero_cost (alias local_free) on
+// the LLM profile keeps metering $0.00. The EUR usage-cost projection is
+// untouched: it keeps its unpriced-means-unpriced convention.
 
 import (
 	"context"
@@ -191,7 +194,12 @@ func (s *Server) usdGateWrap(taskID string, priceProfileID int64, cfg agent.Conf
 	meta := budget.CallMeta{
 		TaskID: taskID,
 		Prices: func(ctx context.Context) (float64, float64) {
-			return s.usdProfilePrices(ctx, priceProfileID)
+			tp := s.usdProfilePricing(ctx, priceProfileID)
+			inPer1M, outPer1M := tp.RatesFor()
+			if tp.UnpricedAtCeiling() {
+				s.engine.warnUnpricedProfile(taskID, profileLabel(priceProfileID), cfg.Model, inPer1M, outPer1M)
+			}
+			return inPer1M, outPer1M
 		},
 		ProfileID: profileLabel(priceProfileID),
 		Provider:  string(cfg.Format),
@@ -207,12 +215,27 @@ func profileLabel(id int64) string {
 	return strconv.FormatInt(id, 10)
 }
 
-// usdProfilePrices resolves the per-1M USD rates of the profile a turn runs
-// on. Unresolvable or unpriced profiles cost $0.00 per turn (recorded with
-// real token counts), matching the EUR cost projection's convention.
-func (s *Server) usdProfilePrices(ctx context.Context, profileID int64) (float64, float64) {
+// warnUnpricedProfile logs the one-time UNPRICED_MODEL_PROFILE notice for a
+// task+profile pair (mirrors engine_budget.go's unpriced cost-budget warning,
+// but for the USD breaker's ceiling-rate metering).
+func (e *Engine) warnUnpricedProfile(taskID, profileID, model string, inPer1M, outPer1M float64) {
+	key := taskID + "\x00" + profileID
+	if _, loaded := e.usdUnpricedWarned.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	log.Printf("[usd-budget] task %s %s: LLM profile %s (model %q) has no positive per-1M pricing and no allow_zero_cost opt-in; metering turns at the conservative ceiling rates $%s/$%s per 1M input/output tokens so the USD breaker trips instead of booking $0.00",
+		taskID, budget.UnpricedModelProfileReason, profileID, model,
+		strconv.FormatFloat(inPer1M, 'f', -1, 64), strconv.FormatFloat(outPer1M, 'f', -1, 64))
+}
+
+// usdProfilePricing resolves the pricing posture of the profile a turn runs
+// on (P1/L2). Unresolvable, unpriced and mispriced profiles resolve to the
+// zero-value posture, which budget.TurnPricing.RatesFor meters at the
+// conservative ceiling rates — fail closed, never free — unless the profile
+// row carries the explicit allow_zero_cost operator opt-in.
+func (s *Server) usdProfilePricing(ctx context.Context, profileID int64) budget.TurnPricing {
 	if s.m == nil || s.m.pg == nil {
-		return 0, 0
+		return budget.TurnPricing{}
 	}
 	var (
 		p   *db.LLMProfile
@@ -224,9 +247,13 @@ func (s *Server) usdProfilePrices(ctx context.Context, profileID int64) (float64
 		p, err = s.m.pg.ActiveProfile()
 	}
 	if err != nil || p == nil {
-		return 0, 0
+		return budget.TurnPricing{}
 	}
-	return p.PriceInputPerM, p.PriceOutputPerM
+	return budget.TurnPricing{
+		InputPerM:     p.PriceInputPerM,
+		OutputPerM:    p.PriceOutputPerM,
+		AllowZeroCost: p.AllowZeroCost,
+	}
 }
 
 // onUSDWarning fires the one-time budget_warning activity at the 80%

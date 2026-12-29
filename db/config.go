@@ -79,6 +79,12 @@ type LLMProfile struct {
 	PriceOutputPerM     float64 `json:"price_output_per_m,omitempty"`
 	PriceCacheReadPerM  float64 `json:"price_cache_read_per_m,omitempty"`
 	PriceCacheWritePerM float64 `json:"price_cache_write_per_m,omitempty"`
+	// AllowZeroCost is the explicit operator opt-in (P1/L2) that keeps an
+	// UNPRICED profile (no positive price_input_per_m/price_output_per_m) at
+	// $0.00 per turn instead of metering it at the USD breaker's conservative
+	// ceiling rates. Default false = fail closed: the profile API also accepts
+	// "local_free" as an alias. Priced profiles ignore this flag.
+	AllowZeroCost bool `json:"allow_zero_cost"`
 	// Retry overrides this profile's share of the retry ladder. Zero value =
 	// inherit the global policy (LLMRetryPolicy), so an untouched profile behaves
 	// exactly as before. See RetryOverride.
@@ -121,8 +127,8 @@ type RetryOverride struct {
 // profileCols is the read column list (hint variant, no api key) shared by the
 // list query; profileColsKey is the same with api_key for the single-row loads.
 const profileRetryCols = `COALESCE(retry_connect_attempts,0),COALESCE(retry_connect_interval_ms,0),COALESCE(retry_empty_attempts,0),COALESCE(retry_empty_interval_ms,0),COALESCE(retry_stream_attempts,0),COALESCE(retry_stream_interval_ms,0)`
-const profileCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key_hint,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,COALESCE(price_input_per_m,0),COALESCE(price_output_per_m,0),COALESCE(price_cache_read_per_m,0),COALESCE(price_cache_write_per_m,0),COALESCE(user_agent,''),COALESCE(custom_headers,''),COALESCE(session_header_mode,'off'),COALESCE(session_recovery_mode,'off'),COALESCE(prompt_cache_key_mode,'off'),COALESCE(extra_body,'{}'),COALESCE(request_timeout_seconds,0)`
-const profileColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,COALESCE(price_input_per_m,0),COALESCE(price_output_per_m,0),COALESCE(price_cache_read_per_m,0),COALESCE(price_cache_write_per_m,0),COALESCE(user_agent,''),COALESCE(custom_headers,''),COALESCE(session_header_mode,'off'),COALESCE(session_recovery_mode,'off'),COALESCE(prompt_cache_key_mode,'off'),COALESCE(extra_body,'{}'),COALESCE(request_timeout_seconds,0)`
+const profileCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key_hint,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,COALESCE(price_input_per_m,0),COALESCE(price_output_per_m,0),COALESCE(price_cache_read_per_m,0),COALESCE(price_cache_write_per_m,0),COALESCE(user_agent,''),COALESCE(custom_headers,''),COALESCE(session_header_mode,'off'),COALESCE(session_recovery_mode,'off'),COALESCE(prompt_cache_key_mode,'off'),COALESCE(extra_body,'{}'),COALESCE(request_timeout_seconds,0),COALESCE(allow_zero_cost,false)`
+const profileColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),` + profileRetryCols + `,COALESCE(price_input_per_m,0),COALESCE(price_output_per_m,0),COALESCE(price_cache_read_per_m,0),COALESCE(price_cache_write_per_m,0),COALESCE(user_agent,''),COALESCE(custom_headers,''),COALESCE(session_header_mode,'off'),COALESCE(session_recovery_mode,'off'),COALESCE(prompt_cache_key_mode,'off'),COALESCE(extra_body,'{}'),COALESCE(request_timeout_seconds,0),COALESCE(allow_zero_cost,false)`
 
 // scanProfile reads one row in the profileCols / profileColsKey column order. The
 // 7th column lands in APIKeyHint or APIKey depending on which list the caller used.
@@ -135,7 +141,7 @@ func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile
 		&p.Retry.Stream.Attempts, &p.Retry.Stream.IntervalMS,
 		&p.PriceInputPerM, &p.PriceOutputPerM, &p.PriceCacheReadPerM, &p.PriceCacheWritePerM,
 		&p.UserAgent, &p.CustomHeaders, &p.SessionHeaderMode, &p.SessionRecoveryMode, &p.PromptCacheKeyMode, &p.ExtraBody,
-		&p.RequestTimeoutSeconds)
+		&p.RequestTimeoutSeconds, &p.AllowZeroCost)
 	if err != nil {
 		return err
 	}
@@ -317,9 +323,9 @@ VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$
 	}
 	err = tx.QueryRow(`UPDATE llm_profiles SET
 		price_input_per_m=$1, price_output_per_m=$2, price_cache_read_per_m=$3, price_cache_write_per_m=$4,
-		request_timeout_seconds=COALESCE($5, request_timeout_seconds)
-		WHERE id=$6 RETURNING request_timeout_seconds`,
-		p.PriceInputPerM, p.PriceOutputPerM, p.PriceCacheReadPerM, p.PriceCacheWritePerM, timeout, id).Scan(&p.RequestTimeoutSeconds)
+		request_timeout_seconds=COALESCE($5, request_timeout_seconds), allow_zero_cost=$6
+		WHERE id=$7 RETURNING request_timeout_seconds`,
+		p.PriceInputPerM, p.PriceOutputPerM, p.PriceCacheReadPerM, p.PriceCacheWritePerM, timeout, p.AllowZeroCost, id).Scan(&p.RequestTimeoutSeconds)
 	if err != nil {
 		return 0, err
 	}

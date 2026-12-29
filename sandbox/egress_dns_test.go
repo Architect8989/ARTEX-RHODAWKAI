@@ -281,3 +281,153 @@ func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+// TestEgressProxyReportsPEPScopeDNSRefusedAs403 is the L4 contract: the PEP's
+// Plane-2 DNS answers an out-of-manifest name with RCODE REFUSED, which Go's
+// resolver surfaces as a non-temporary "server misbehaving" DNSError. That is
+// the scope boundary refusing the name — 403 SCOPE_DENIED (SOCKS 0x02,
+// audit decision scope_denied), never the 502 TARGET_RESOLVE_FAILED that made
+// agents retry a fake network failure. A SERVFAIL-shaped (temporary) error
+// and NXDOMAIN stay resolve failures (502 / 0x04).
+func TestEgressProxyReportsPEPScopeDNSRefusedAs403(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
+	logger := NewEgressLogger("task-41", logFile, io.Discard)
+	pol, err := NewEgressPolicy("task-41", []string{"target.test"}, []string{"127.0.0.1/32"}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "refused.target.test":
+			// What Go's net resolver returns for a DNS REFUSED reply.
+			return nil, &net.DNSError{Err: "server misbehaving", Name: host}
+		case "servfail.target.test":
+			// SERVFAIL reports the same text on a temporary error: transient.
+			return nil, &net.DNSError{Err: "server misbehaving", Name: host, IsTemporary: true}
+		}
+		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+	}
+
+	ep := NewEgressProxy(pol)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer httpLn.Close()
+	go func() { _ = ep.httpServer.Serve(httpLn) }()
+	socksLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socksLn.Close()
+	go func() { _ = ep.ServeSOCKS5(ctx, socksLn) }()
+
+	proxyURL, _ := url.Parse("http://" + httpLn.Addr().String())
+	cl := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}, Timeout: 10 * time.Second}
+	status := func(u string) (int, string) {
+		t.Helper()
+		resp, err := cl.Get(u)
+		if err != nil {
+			t.Fatalf("GET %s: %v", u, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := status("http://refused.target.test/"); code != http.StatusForbidden || !strings.Contains(body, "SCOPE_DENIED") {
+		t.Fatalf("PEP-refused name = %d %q, want 403 SCOPE_DENIED", code, body)
+	}
+	if strings.Contains(bodyContains(t, cl, "http://refused.target.test/"), "TARGET_RESOLVE_FAILED") {
+		t.Fatal("a scope refusal must not read as a resolve failure")
+	}
+	if code, _ := status("http://servfail.target.test/"); code != http.StatusBadGateway {
+		t.Fatalf("SERVFAIL-shaped resolve failure = %d, want 502", code)
+	}
+
+	// SOCKS5 CONNECT to the refused name: reply 0x02 not allowed by ruleset.
+	sc, err := net.DialTimeout("tcp", socksLn.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	_, _ = sc.Write([]byte{0x05, 0x01, 0x00})
+	greet := make([]byte, 2)
+	if _, err := io.ReadFull(sc, greet); err != nil {
+		t.Fatal(err)
+	}
+	name := "refused.target.test"
+	req := append([]byte{0x05, 0x01, 0x00, 0x03, byte(len(name))}, name...)
+	req = append(req, 0, 80)
+	_, _ = sc.Write(req)
+	rep := make([]byte, 10)
+	if _, err := io.ReadFull(sc, rep); err != nil || rep[1] != 0x02 {
+		t.Fatalf("socks5 scope-refused reply = %x err=%v, want 0x02", rep, err)
+	}
+
+	logger.Close()
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		var e EgressLogEntry
+		if json.Unmarshal(line, &e) == nil && e.Host != "" {
+			got[e.Host] = e.Decision
+		}
+	}
+	if got["refused.target.test"] != EgressDecisionScopeDenied {
+		t.Fatalf("audit decision for the refused name = %q, want %q (log: %v)", got["refused.target.test"], EgressDecisionScopeDenied, got)
+	}
+	if got["servfail.target.test"] != EgressDecisionResolveFailed {
+		t.Fatalf("audit decision for the servfail name = %q, want %q", got["servfail.target.test"], EgressDecisionResolveFailed)
+	}
+}
+
+func bodyContains(t *testing.T, cl *http.Client, u string) string {
+	t.Helper()
+	resp, err := cl.Get(u)
+	if err != nil {
+		t.Fatalf("GET %s: %v", u, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+// TestEgressErrorClassificationScopeDNSRefused pins the typed classification:
+// the refused resolution is BOTH a denial (403 / 0x02) and its own decision,
+// while the same text on a temporary error is not.
+func TestEgressErrorClassificationScopeDNSRefused(t *testing.T) {
+	refused := scopeDNSDeniedf("refused.target.test",
+		&net.DNSError{Err: "server misbehaving", Name: "refused.target.test"})
+	if s := egressErrorStatus(refused); s != http.StatusForbidden {
+		t.Fatalf("scope-dns refusal status = %d, want 403", s)
+	}
+	if c := socksReplyCode(refused); c != 0x02 {
+		t.Fatalf("scope-dns refusal socks = 0x%02x, want 0x02", c)
+	}
+	var dnsErr *net.DNSError
+	if !errors.As(refused, &dnsErr) {
+		t.Fatal("the original DNSError must stay reachable for diagnostics")
+	}
+	if !errors.Is(refused, ErrEgressScopeDNS) || !errors.Is(refused, ErrEgressDenied) {
+		t.Fatal("the refusal must classify as both ErrEgressScopeDNS and ErrEgressDenied")
+	}
+	if !dnsScopeRefused(&net.DNSError{Err: "server misbehaving"}) {
+		t.Fatal("a non-temporary server misbehaving error is the REFUSED shape")
+	}
+	for _, notRefused := range []error{
+		&net.DNSError{Err: "server misbehaving", IsTemporary: true}, // SERVFAIL
+		&net.DNSError{Err: "no such host", IsNotFound: true},        // NXDOMAIN
+		&net.DNSError{Err: "server misbehaving", IsTimeout: true},   // timeout
+		errors.New("server misbehaving"),                            // text alone
+		context.Canceled,
+	} {
+		if dnsScopeRefused(notRefused) {
+			t.Fatalf("a %+v must not read as a scope refusal", notRefused)
+		}
+	}
+}

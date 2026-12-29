@@ -1663,6 +1663,9 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_input_per_m NUMERIC(12,6
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_output_per_m NUMERIC(12,6);
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_cache_read_per_m NUMERIC(12,6);
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_cache_write_per_m NUMERIC(12,6);
+-- Unpriced-profile governance (P1/L2): explicit operator opt-in that keeps an
+-- unpriced profile at $0.00 instead of the USD breaker's ceiling rates.
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS allow_zero_cost BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- =====================================================================
 -- RSI lesson library (shadow mode)

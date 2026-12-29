@@ -699,9 +699,10 @@ func (p *EgressProxy) Close() error {
 }
 
 // egressErrorStatus maps a Check or DialPinned error to the proxy's HTTP status:
-// 403 only for a policy refusal; a scope host that does not resolve, or an
-// upstream that cannot be reached, is a 502 so the client does not read it as
-// a missing approval.
+// 403 for a policy refusal — including the L4 scope-DNS refusal, whose body
+// names SCOPE_DENIED; a scope host that does not resolve (NXDOMAIN/empty), or
+// an upstream that cannot be reached, is a 502 so the client does not read it
+// as a missing approval or a scope boundary.
 func egressErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, ErrEgressDNS), errors.Is(err, ErrEgressUpstream):
@@ -717,12 +718,12 @@ func egressErrorStatus(err error) int {
 
 // socksReplyCode is egressErrorStatus for SOCKS5 (RFC 1928): 0x04 host
 // unreachable for a name without addresses, 0x02 not allowed by ruleset for
-// a policy refusal, and for an allowed upstream the code the dial error
-// itself proves. Only a target that refused the connection reads 0x05, so
-// a client can tell a closed port from a filtered or unreachable one; a
-// timeout reads 0x06, an unreachable network or host 0x03 or 0x04, and an
-// unclassified upstream failure 0x01 general failure, never a refusal the
-// target did not send.
+// a policy refusal (including the L4 scope-DNS refusal), and for an allowed
+// upstream the code the dial error itself proves. Only a target that refused
+// the connection reads 0x05, so a client can tell a closed port from a
+// filtered or unreachable one; a timeout reads 0x06, an unreachable network
+// or host 0x03 or 0x04, and an unclassified upstream failure 0x01 general
+// failure, never a refusal the target did not send.
 func socksReplyCode(err error) byte {
 	switch {
 	case errors.Is(err, ErrEgressDNS):

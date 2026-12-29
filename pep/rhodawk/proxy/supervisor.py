@@ -112,7 +112,8 @@ class Supervisor:
                 self.config.audit_log_path,
                 manifest_sha256=self.engine.manifest.manifest_sha256,
                 program_handle=self.engine.manifest.program_handle,
-                fsync=self.config.fsync_audit)
+                fsync=self.config.fsync_audit,
+                manifest_file_sha256=getattr(self.engine.manifest, "manifest_file_sha256", ""))
         except Exception as exc:
             raise BootFailure(f"audit chain init failed at "
                               f"{self.config.audit_log_path}: {exc}") from exc
@@ -156,12 +157,9 @@ class Supervisor:
             "RHODAWK_PROXY_PORT": str(self.config.listen_port),
             "RHODAWK_PROXY_AUDIT_LOG": str(self.config.audit_log_path),
         }
-        try:
-            from rhodawk.tools.credentials import safe_scanner_env
-            return safe_scanner_env(overrides)
-        except ImportError:
-            # Fail closed: strict minimal allowlist, never raw os.environ.
-            return strict_minimal_env(overrides)
+        # S6: the legacy rhodawk.tools.credentials vault module is purged;
+        # fail closed to the strict minimal allowlist, never raw os.environ.
+        return strict_minimal_env(overrides)
 
     # ── runtime ──────────────────────────────────────────────────────────
 

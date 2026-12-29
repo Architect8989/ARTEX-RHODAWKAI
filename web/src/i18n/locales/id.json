@@ -2909,7 +2909,6 @@
   "Confirm waive": "Konfirmasi pengecualian",
   "Unscoped negative": "Negatif di luar scope",
   "Turbo mode (accept approvals automatically)": "Mode Turbo (terima persetujuan otomatis)",
-  "On by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.": "Aktif secara default. Saat aktif, permintaan persetujuan tugas ini diterima otomatis dan dicatat sebagai keputusan Turbo, bukan menunggu operator. Aturan blokir, target gate, egress sandbox, dan kontrol jaringan lain tetap berlaku. Persetujuan perubahan persisten (alat khusus, server MCP, skills) dan perintah yang mungkin cocok dengan aturan deny tetap menunggu operator. Dapat diedit di tengah run dari ikhtisar tugas.",
   "Turbo on": "Turbo aktif",
   "The Turbo state could not be read.": "Status Turbo tidak dapat dibaca.",
   "Reading the Turbo state...": "Membaca status Turbo...",

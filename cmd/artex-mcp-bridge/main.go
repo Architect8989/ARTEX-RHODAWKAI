@@ -18,10 +18,46 @@ import (
 
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Rhodawk-AI/platform/mcp/policy"
 	"github.com/Rhodawk-AI/platform/sandbox"
 )
 
 const socket = "/tmp/artex-mcp.sock"
+
+// mcpPolicy is the S7 fail-closed facade gate. The bridge serves
+// administrator-supplied MCP servers, so its tool surface is third-party by
+// design — but a container that exposes a tool named like one of the
+// platform's gated verbs (artex_create_task, rhodawk_run_verify, ...) used to
+// bypass the mcp/policy checks the external cmd/artex-mcp-server applies to
+// the same names. Calls reaching the bridge are now evaluated with the exact
+// same stateless Engine: SCOPE_REQUIRED and approve:true semantics are
+// identical on both surfaces, and a denial never reaches the stdio child.
+var mcpPolicy = &policy.Engine{}
+
+// bridgePolicyDenial evaluates one call against the policy facade. ok=false
+// carries the denial text ("CODE: reason", the same shape
+// cmd/artex-mcp-server's policyDenial renders). Tools outside the facade
+// tables pass through untouched: third-party MCP tools are gated upstream by
+// the task permission layer, and Evaluate would wrongly fail-closed them as
+// UNKNOWN_TOOL.
+func bridgePolicyDenial(name string, rawInput json.RawMessage) (string, bool) {
+	if _, known := policy.CategoryOf(name); !known {
+		return "", true
+	}
+	var argMap map[string]any
+	if len(bytes.TrimSpace(rawInput)) > 0 {
+		// Mirror cmd/artex-mcp-server: input that is not a JSON object
+		// evaluates as an empty map, so gated tools fail closed instead of
+		// sneaking an array/scalar payload past the scope check.
+		if json.Unmarshal(rawInput, &argMap) != nil {
+			argMap = nil
+		}
+	}
+	if d := mcpPolicy.Evaluate(name, argMap); !d.Allowed {
+		return d.Code + ": " + d.Reason, false
+	}
+	return "", true
+}
 
 func main() {
 	args := os.Args[1:]
@@ -163,6 +199,12 @@ func bridgeHandler(name string, descriptors []sandbox.MCPTool, lookup map[string
 			t, ok := lookup[req.Name]
 			if !ok {
 				out.Error = "unknown MCP tool"
+				break
+			}
+			// S7: platform-facade verbs are gated exactly like the external
+			// cmd/artex-mcp-server — a denial never reaches the stdio child.
+			if denial, allowed := bridgePolicyDenial(req.Name, req.Input); !allowed {
+				out.Error = denial
 				break
 			}
 			result, err := t.Call(callCtx, req.Input, &actool.ToolContext{WorkingDir: "/workspace", OutputDir: "/workspace/.artex-mcp-output", MaxOutputChars: 30000})

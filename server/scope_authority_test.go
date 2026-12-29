@@ -440,3 +440,118 @@ func TestSandboxRunInfoUnboundTaskNoManifest(t *testing.T) {
 		t.Fatalf("unbound task must not carry manifest bytes")
 	}
 }
+
+// TestTaskCreateTargetOutsideManifest is the L3 split-brain guard contract:
+// a task bound to a compiled manifest must refuse — with 422
+// TARGET_OUTSIDE_MANIFEST, before any row is persisted — when any of its
+// seeded targets (goal host, whitelisted intercept rule, credential domain)
+// sits outside the manifest, while in-manifest targets bind as before.
+func TestTaskCreateTargetOutsideManifest(t *testing.T) {
+	f := newScopeAuthorityFixture(t)
+	// NOTE: the fixture stages every manifest under one fixed staging path,
+	// so a second stageCompiledManifest overwrites the first staged bytes.
+	// Everything that touches the acme manifest below must therefore run
+	// before "other-corp" is staged.
+	row := f.stageCompiledManifest("acme-corp", []string{"*.acme.example"}, "vault.acme.example")
+
+	// In-manifest goal target: the binding resolves as before.
+	okRec := httptest.NewRecorder()
+	auth, ok := f.s.createScopeAuthority(okRec, withPrincipal(httptest.NewRequest(http.MethodPost, "/api/tasks", nil), Principal{UserID: 7, Username: "scope-tester"}),
+		&createTaskReq{ScopeManifestID: row.ID, Goal: "scan api.acme.example for vulnerabilities"})
+	if !ok || auth.ManifestID != row.ID {
+		t.Fatalf("in-manifest goal must bind (ok=%v auth=%+v body=%s)", ok, auth, okRec.Body.String())
+	}
+
+	refuse := func(req *createTaskReq) *httptest.ResponseRecorder {
+		f.t.Helper()
+		rec := httptest.NewRecorder()
+		if _, ok := f.s.createScopeAuthority(rec, withPrincipal(httptest.NewRequest(http.MethodPost, "/api/tasks", nil), Principal{UserID: 7, Username: "scope-tester"}), req); ok {
+			f.t.Fatalf("request must refuse: %+v", req)
+		}
+		if rec.Code != http.StatusUnprocessableEntity {
+			f.t.Fatalf("status = %d, want 422 (body: %s)", rec.Code, rec.Body.String())
+		}
+		msg, code := scopeAuthErrBody(f.t, rec)
+		if code != "TARGET_OUTSIDE_MANIFEST" {
+			f.t.Fatalf("code = %q, want TARGET_OUTSIDE_MANIFEST", code)
+		}
+		if msg == "" {
+			f.t.Fatal("the 422 must name the offending seeded target")
+		}
+		return rec
+	}
+
+	// Goal target outside the manifest.
+	refuse(&createTaskReq{ScopeManifestID: row.ID, Goal: "attack evil.example"})
+	// Goal target excluded by the manifest (wildcard allow covers it, exclusion wins).
+	refuse(&createTaskReq{ScopeManifestID: row.ID, Goal: "scan vault.acme.example and report"})
+	// Whitelisted intercept rule outside the manifest; block rules never widen
+	// the scope and are not validated.
+	refuse(&createTaskReq{ScopeManifestID: row.ID,
+		InterceptRules: []taskInterceptRuleReq{{Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: "secret.other.example"}}})
+	okBlock := httptest.NewRecorder()
+	if _, ok := f.s.createScopeAuthority(okBlock, withPrincipal(httptest.NewRequest(http.MethodPost, "/api/tasks", nil), Principal{UserID: 7, Username: "scope-tester"}),
+		&createTaskReq{ScopeManifestID: row.ID, Goal: "scan api.acme.example",
+			InterceptRules: []taskInterceptRuleReq{{Enabled: true, Action: "block", Kind: "exact_domain", Pattern: "totally.unrelated.example"}}}); !ok {
+		t.Fatalf("a block rule naming an out-of-manifest host must not refuse (body: %s)", okBlock.Body.String())
+	}
+	// Credential domain outside the manifest.
+	refuse(&createTaskReq{ScopeManifestID: row.ID, Goal: "scan api.acme.example",
+		Credentials: []taskCredentialReq{{Domain: "vpn.other.example", Username: "u", Password: "p"}}})
+	// A rule the manifest cannot cover entirely (suffix over the excluded apex
+	// base) is the same split-brain.
+	refuse(&createTaskReq{ScopeManifestID: row.ID, Goal: "scan api.acme.example",
+		InterceptRules: []taskInterceptRuleReq{{Enabled: true, Action: "allow", Kind: "domain_suffix", Pattern: "*.other.example"}}})
+
+	// Without a binding there is no authority to compare against: unchanged.
+	freeRec := httptest.NewRecorder()
+	if _, ok := f.s.createScopeAuthority(freeRec, withPrincipal(httptest.NewRequest(http.MethodPost, "/api/tasks", nil), Principal{UserID: 7, Username: "scope-tester"}),
+		&createTaskReq{Goal: "attack evil.example"}); !ok {
+		t.Fatal("an unbound task must not hit the target guard")
+	}
+
+	// PATCH rebind: a task whose goal target sits outside the NEW manifest is
+	// refused; an in-manifest task rebinds as before.
+	outTask, err := f.m.CreateTaskWithOptions("rebind-out", "attack evil.example", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outNum, _ := strconv.ParseInt(outTask.ID, 10, 64)
+	f.t.Cleanup(func() { _ = f.pg.DeleteTask(outNum) })
+	inTask, err := f.m.CreateTaskWithOptions("rebind-in", "scan api.acme.example for vulnerabilities", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inNum, _ := strconv.ParseInt(inTask.ID, 10, 64)
+	f.t.Cleanup(func() { _ = f.pg.DeleteTask(inNum) })
+
+	patchCall := func(taskID, manifest string) *httptest.ResponseRecorder {
+		f.t.Helper()
+		var buf bytes.Buffer
+		if err := json.NewEncoder(&buf).Encode(map[string]any{"scope_manifest_id": manifest}); err != nil {
+			f.t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPatch, "/api/tasks/"+taskID, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		req.SetPathValue("id", taskID)
+		rec := httptest.NewRecorder()
+		f.s.updateTaskMetadata(rec, withPrincipal(req, Principal{UserID: 7, Username: "scope-tester"}))
+		return rec
+	}
+	rec := patchCall(outTask.ID, row.ID)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("rebind of an out-of-manifest task = %d, want 422 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if _, code := scopeAuthErrBody(t, rec); code != "TARGET_OUTSIDE_MANIFEST" {
+		t.Fatalf("rebind code = %q, want TARGET_OUTSIDE_MANIFEST", code)
+	}
+	if rec = patchCall(inTask.ID, row.ID); rec.Code != http.StatusOK {
+		t.Fatalf("rebind of an in-manifest task = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	// And an in-manifest task cannot rebind to a manifest that does not cover
+	// it. Staged last: it overwrites the acme bytes in the shared staging path.
+	other := f.stageCompiledManifest("other-corp", []string{"*.other.example"})
+	if rec = patchCall(inTask.ID, other.ID); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("rebind to a non-covering manifest = %d, want 422 (body: %s)", rec.Code, rec.Body.String())
+	}
+}

@@ -83,7 +83,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	if hasScopePatch {
 		scopePatch := request.taskScopePatchReq
 		scopePatch.ScopeOptOutReason = normalizeScopeOptOutReasonPatch(scopePatch)
-		resolved, ok := s.scopePatchAuthority(w, r, &scopePatch)
+		resolved, ok := s.scopePatchAuthority(w, r, taskID, &scopePatch)
 		if !ok {
 			return
 		}

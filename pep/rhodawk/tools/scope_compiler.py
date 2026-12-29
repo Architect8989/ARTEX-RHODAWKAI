@@ -15,8 +15,9 @@ stripped `*.` wildcards, first-50 truncation) with a typed, hashed
          -> program metadata + top-level `.attributes.policy` Markdown
     GET  https://api.hackerone.com/v1/hackers/programs/{handle}/structured_scopes?page[size]=100
          -> follows `links.next` until null (no first:50 truncation)
-    HTTP Basic auth; credentials always come from
-    `rhodawk/tools/credentials.py` (never logged, never embedded).
+    HTTP Basic auth; credentials always arrive via the (redacted) process
+    environment (never logged, never embedded; the legacy credentials vault
+    module was removed by the S6 purge).
 
   Keyless public fallback (`auth_mode == "keyless_public"`):
     Public https://hackerone.com/graphql with cursor pagination
@@ -893,6 +894,11 @@ def _load_data_home_env() -> None:
     """
     base = os.environ.get("RHODAWK_HOME", "").strip()
     if not base:
+        return
+    if _credentials is None:
+        # S6: the legacy rhodawk.tools.credentials vault module is purged;
+        # keyless operation is the intended fallback here (the guarded
+        # _credentials = None import above). Nothing to export.
         return
     env_file = Path(base).expanduser() / ".env"
     try:

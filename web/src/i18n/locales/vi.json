@@ -2909,7 +2909,6 @@
   "Confirm waive": "Xac nhan mien tru",
   "Unscoped negative": "Ket qua am tinh chua co pham vi",
   "Turbo mode (accept approvals automatically)": "Chế độ Turbo (tự động chấp nhận phê duyệt)",
-  "On by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.": "Mặc định bật. Khi bật, các yêu cầu phê duyệt của tác vụ này được tự động chấp nhận và ghi nhận là quyết định Turbo thay vì chờ người vận hành. Quy tắc chặn, cổng đích, lưu lượng ra ngoài của sandbox và các kiểm soát mạng khác vẫn được áp dụng. Phê duyệt cho các thay đổi lâu dài (công cụ tùy chỉnh, máy chủ MCP, skill) và cho các lệnh mà một quy tắc từ chối có thể khớp vẫn chờ người vận hành. Có thể thay đổi trong khi chạy từ trang tổng quan của tác vụ.",
   "Turbo on": "Turbo đang bật",
   "The Turbo state could not be read.": "Không thể đọc trạng thái Turbo.",
   "Reading the Turbo state...": "Đang đọc trạng thái Turbo...",

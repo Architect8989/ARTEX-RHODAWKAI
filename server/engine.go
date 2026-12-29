@@ -205,8 +205,13 @@ type Engine struct {
 	// It lives and dies with the gate (same reset sites), so a revived run
 	// counts the full window again.
 	usdGateBookings sync.Map
-	hostBudgets     sync.Map // taskID -> *agent.HostBudget, spend and yield per target host (target_ban.go)
-	puctSignals     sync.Map // taskID -> []db.PuctSignal of the last planning round (puct.go)
+
+	// usdUnpricedWarned (P1/L2): "<taskID>\x00<profileID>" -> struct{}, the
+	// one-time UNPRICED_MODEL_PROFILE notice for profiles metered at the
+	// breaker's ceiling rates (see budget_gate.go warnUnpricedProfile).
+	usdUnpricedWarned sync.Map
+	hostBudgets       sync.Map // taskID -> *agent.HostBudget, spend and yield per target host (target_ban.go)
+	puctSignals       sync.Map // taskID -> []db.PuctSignal of the last planning round (puct.go)
 
 	// Profile pricing snapshot for live cost-budget metering (see engine_budget.go).
 	priceCacheMu     sync.Mutex

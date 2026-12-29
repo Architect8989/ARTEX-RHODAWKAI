@@ -35,10 +35,12 @@ RUN groupadd -g "${PEP_UID}" pep && \
 
 WORKDIR /app
 
-# Install ONLY the vendored pep slice. rhodawk._compat and
-# rhodawk.tools.credentials are not present here; the proxy modules carry
-# guarded ImportError fallbacks for exactly this reduced layout, so the
-# minimal footprint is safe by construction (fail-closed in addon.py).
+# Install ONLY the vendored pep slice. rhodawk._compat is not present here,
+# and since the S6 purge the legacy ABH modules (agent.py, agent_providers.py,
+# tools/{hunt,auth_session,banner,credentials}.py, memory/*) are gone too;
+# the proxy modules carry guarded ImportError fallbacks for exactly this
+# reduced layout, so the minimal footprint is safe by construction
+# (fail-closed in addon.py).
 COPY pyproject.toml /app/build-src/
 COPY rhodawk /app/build-src/rhodawk
 RUN python -m pip install --no-cache-dir /app/build-src && \

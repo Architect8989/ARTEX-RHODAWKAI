@@ -4,11 +4,12 @@ import test from "node:test";
 
 const reduce = (actions, state = initialCreateTaskSheetState) => actions.reduce(createTaskSheetReducer, state);
 
-test("defaults to goal mode with web_api profile, coverage enabled, and turbo enabled", () => {
+test("defaults to goal mode with web_api profile, coverage enabled, and turbo off by default", () => {
   assert.equal(initialCreateTaskSheetState.form.taskMode, "goal");
   assert.equal(initialCreateTaskSheetState.form.coverageProfile, "web_api");
   assert.equal(initialCreateTaskSheetState.form.coverageEnabled, true);
-  assert.equal(initialCreateTaskSheetState.form.turbo, true);
+  // P18-2: Turbo is an explicit operator opt-in again.
+  assert.equal(initialCreateTaskSheetState.form.turbo, false);
 });
 
 test("switching to coverage mode forces coverageEnabled on; disabling coverage resets mode to goal", () => {
@@ -42,13 +43,14 @@ test("ctf mode switches coverage off, keeps it switchable, and leaving it restor
 test("taskCreated resets taskMode, coverageProfile, and turbo to defaults", () => {
   const s = reduce([
     { type: "openChanged", open: true },
-    { type: "formFieldChanged", patch: { taskMode: "coverage", coverageProfile: "recon_surface", turbo: false } },
+    { type: "formFieldChanged", patch: { taskMode: "coverage", coverageProfile: "recon_surface", turbo: true } },
     { type: "taskCreated" },
   ]);
   assert.equal(s.open, false);
   assert.equal(s.form.taskMode, "goal");
   assert.equal(s.form.coverageProfile, "web_api");
-  assert.equal(s.form.turbo, true);
+  // P18-2: the reset restores the off default, even after an explicit opt-in.
+  assert.equal(s.form.turbo, false);
 });
 
 test("android_apk coverage profile can be selected and resets on taskCreated", () => {

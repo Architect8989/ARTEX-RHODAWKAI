@@ -1,5 +1,9 @@
 # Incorporated under MIT; this combined work is licensed AGPL-3.0.
-# Vendored from Rhodawk-AI/rhodawk-bounty-hunter @ ecae7a1 (rhodawk/memory/redaction.py).
+# Vendored from Rhodawk-AI/rhodawk-bounty-hunter @ ecae7a1. Originally
+# rhodawk/memory/redaction.py of the legacy Agentic-Bug-Hunter bundle; the
+# S6 purge relocated it here (S6/P1) because it is the ONE authoritative
+# redactor the containment lab's session persistence needs, and the legacy
+# agent/memory modules around it are gone.
 """Centralized deterministic secret redaction.
 
 This is the ONE authoritative redactor for the whole project. Every durable
