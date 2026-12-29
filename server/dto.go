@@ -198,12 +198,14 @@ func taskDTO(t *Task, status string) TaskDTO {
 		PlanQuietMode:       lifecycle.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
 		Turbo:               t.turbo.Load(),
-		ScopeManifestID:     t.ScopeManifestID,
-		ScopeOptOut:         t.ScopeOptOut,
-		ScopeOptOutReason:   t.ScopeOptOutReason,
-		ScopeOptOutBy:       t.ScopeOptOutBy,
-		ScopeOptOutAt:       unixOrEmpty(t.ScopeOptOutAt),
-		MaxCostUSD:          t.MaxCostUSD,
+		// PR21: scope authority + USD cap mirror under lifecycleMu; read the
+		// lifecycle snapshot so concurrent metadata patches never race the DTO.
+		ScopeManifestID:   lifecycle.ScopeManifestID,
+		ScopeOptOut:       lifecycle.ScopeOptOut,
+		ScopeOptOutReason: lifecycle.ScopeOptOutReason,
+		ScopeOptOutBy:     lifecycle.ScopeOptOutBy,
+		ScopeOptOutAt:     unixOrEmpty(lifecycle.ScopeOptOutAt),
+		MaxCostUSD:        lifecycle.MaxCostUSD,
 	}
 }
 

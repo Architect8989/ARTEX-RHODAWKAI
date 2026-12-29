@@ -182,6 +182,16 @@ type taskLifecycleState struct {
 	CompanyIDs     []int64
 	CategoryID     *int64
 	CategoryName   string
+	// Scope authority (PR8) and the hard-cost cap (PR11) mirror into the live
+	// task under lifecycleMu: concurrent metadata patches write them through
+	// updateLifecycle and concurrent readers take lifecycleSnapshot, so
+	// taskDTO / the USD breaker never race the PATCH path (PR21 CI).
+	ScopeManifestID   string
+	ScopeOptOut       bool
+	ScopeOptOutReason string
+	ScopeOptOutBy     string
+	ScopeOptOutAt     int64
+	MaxCostUSD        *float64
 }
 
 func (l taskLifecycleState) stopped() bool {
@@ -271,6 +281,13 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		CompanyIDs:     append([]int64(nil), t.CompanyIDs...),
 		CategoryID:     cloneInt64Ptr(t.CategoryID),
 		CategoryName:   t.CategoryName,
+
+		ScopeManifestID:   t.ScopeManifestID,
+		ScopeOptOut:       t.ScopeOptOut,
+		ScopeOptOutReason: t.ScopeOptOutReason,
+		ScopeOptOutBy:     t.ScopeOptOutBy,
+		ScopeOptOutAt:     t.ScopeOptOutAt,
+		MaxCostUSD:        cloneFloatPtr(t.MaxCostUSD),
 	}
 }
 
@@ -303,6 +320,12 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
+	t.ScopeManifestID = state.ScopeManifestID
+	t.ScopeOptOut = state.ScopeOptOut
+	t.ScopeOptOutReason = state.ScopeOptOutReason
+	t.ScopeOptOutBy = state.ScopeOptOutBy
+	t.ScopeOptOutAt = state.ScopeOptOutAt
+	t.MaxCostUSD = cloneFloatPtr(state.MaxCostUSD)
 	t.lifecycleGen.Add(1)
 	t.lifecycleMu.Unlock()
 }
@@ -1620,16 +1643,16 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 		state.Name = updated.Name
 		state.PinnedAt = unixOrZero(updated.PinnedAt)
 		state.PlanQuietMode = updated.PlanQuietMode
+		// PR8: mirror the scope authority into the live task (metadata-only).
+		state.ScopeManifestID = updated.ScopeManifestID
+		state.ScopeOptOut = updated.ScopeOptOut
+		state.ScopeOptOutReason = updated.ScopeOptOutReason
+		state.ScopeOptOutBy = updated.ScopeOptOutBy
+		state.ScopeOptOutAt = unixOrZero(updated.ScopeOptOutAt)
+		// PR11: mirror the hard-cost cap; the breaker's limit func re-reads the
+		// live task per check, so the new cap gates the very next turn.
+		state.MaxCostUSD = cloneFloatPtr(updated.MaxCostUSD)
 	})
-	// PR8: mirror the scope authority into the live task (metadata-only).
-	task.ScopeManifestID = updated.ScopeManifestID
-	task.ScopeOptOut = updated.ScopeOptOut
-	task.ScopeOptOutReason = updated.ScopeOptOutReason
-	task.ScopeOptOutBy = updated.ScopeOptOutBy
-	task.ScopeOptOutAt = unixOrZero(updated.ScopeOptOutAt)
-	// PR11: mirror the hard-cost cap; the breaker's limit func re-reads the
-	// live task per check, so the new cap gates the very next turn.
-	task.MaxCostUSD = cloneFloatPtr(updated.MaxCostUSD)
 	// Live switch (#86) now mirrors through updateLifecycle above, so the
 	// next planning round (edge or heartbeat) already respects the new value.
 	// Turbo: the committed flag is what a decision is checked against, so a

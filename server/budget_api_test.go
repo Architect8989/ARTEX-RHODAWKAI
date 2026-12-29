@@ -128,6 +128,15 @@ func (f *budgetFixture) task(maxCost *float64) string {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	// PR21 CI: cascade-delete the row on cleanup — the server shards share one
+	// Postgres database per job, and a leftover task row is restored into the
+	// NEXT test's manager (whose List() must be empty).
+	f.t.Cleanup(func() {
+		if id, perr := strconv.ParseInt(task.ID, 10, 64); perr == nil {
+			_, _ = f.pg.DeleteTaskCascade(id, true, true)
+			_, _ = f.pg.Exec(`DELETE FROM usd_ledger WHERE task_id=$1`, task.ID)
+		}
+	})
 	return task.ID
 }
 

@@ -96,8 +96,12 @@ func (e *Engine) usdGateFor(taskID string) *budget.Gate {
 // carries one, else the PLATFORM_MAX_DAILY_COST_USD platform default.
 func (e *Engine) resolveUSDLimit(taskID string) budget.Limit {
 	if e.m != nil {
-		if t, ok := e.m.Task(taskID); ok && t.MaxCostUSD != nil && *t.MaxCostUSD > 0 {
-			return budget.Limit{USD: *t.MaxCostUSD, Source: budget.SourceTask}
+		if t, ok := e.m.Task(taskID); ok {
+			// PR21: read the cap from the lifecycle snapshot — the PATCH path
+			// mirrors it under lifecycleMu.
+			if cap := t.lifecycleSnapshot().MaxCostUSD; cap != nil && *cap > 0 {
+				return budget.Limit{USD: *cap, Source: budget.SourceTask}
+			}
 		}
 	}
 	usd, source := budget.LimitFromEnv(os.Getenv)
