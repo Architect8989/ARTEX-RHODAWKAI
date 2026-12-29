@@ -591,6 +591,7 @@ type pyProc struct {
 	channel *net.UnixConn // its descriptor 3, for the requests
 	killed  atomic.Bool
 	dead    chan struct{} // the process has ended
+	live    *os.Process   // the real handle; nil on a test fake, whose pid probes must not run
 }
 
 // ended reports whether the interpreter can take no request. A killed one may need
@@ -609,7 +610,12 @@ func (p *pyProc) ended() bool {
 	// a zombie while dead is still open. Either way no request can reach it —
 	// a call that reuses the session now would fail with "the interpreter
 	// ended while the code ran" instead of starting a fresh one (PR21 CI).
-	return !pyProcKernelAlive(p.pid)
+	// The probe only runs on real interpreters: a fake proc from the tests
+	// carries an arbitrary pid and is held to be running until it is killed.
+	if p.live != nil && !pyProcKernelAlive(p.live.Pid) {
+		return true
+	}
+	return false
 }
 
 func (p *pyProc) kill() {

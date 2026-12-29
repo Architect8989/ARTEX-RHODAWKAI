@@ -43,12 +43,14 @@ func startPyProc(python []string, cwd string, env []string, out *os.File) (*pyPr
 		channel.Close()
 		return nil, err
 	}
-	p := &pyProc{pid: cmd.Process.Pid, channel: channel.(*net.UnixConn), dead: make(chan struct{})}
+	p := &pyProc{pid: cmd.Process.Pid, channel: channel.(*net.UnixConn), dead: make(chan struct{}), live: cmd.Process}
 	go func() {
 		_ = cmd.Wait()
+		// dead closes FIRST: once the kernel reaped the process, ended() must
+		// not report it running, whatever the rest of the cleanup schedules.
+		close(p.dead)
 		killGroup(p.pid) // what the code left in the background goes with it
 		channel.Close()
-		close(p.dead)
 	}()
 	return p, nil
 }
