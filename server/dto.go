@@ -75,7 +75,7 @@ type TaskDTO struct {
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
 	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
-	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
+	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; off (false) by default (P18-2 explicit operator opt-in), editable mid-run
 	// Scope authority (PR8): the bound compiled manifest (scope_manifests) XOR
 	// the recorded operator opt-out; both empty = legacy unscoped task.
 	ScopeManifestID   string `json:"scope_manifest_id,omitempty"`

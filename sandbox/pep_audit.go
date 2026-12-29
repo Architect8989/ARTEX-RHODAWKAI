@@ -31,11 +31,11 @@ package sandbox
 //     specific; malformed lines carry the line number in `error` and leave
 //     `failed_line` null exactly like Python's ValueError branch.
 //
-// Deliberate divergence (fail closed, mandated by the Stage 1 contract):
-// Python treats a 0-byte (or absent) ledger as a valid empty chain. The Go
-// verifier reports os.ErrNotExist for an absent file and valid: false for a
-// ledger with zero entries — a PEP that never wrote its BOOT entry must
-// never verify clean.
+// Fail-closed parity (PR21): the Go verifier reports os.ErrNotExist for an
+// absent file and valid: false for a ledger with zero entries, and
+// pep/rhodawk/proxy/audit.py now fails closed the same way (it used to
+// accept an empty chain) — a PEP that never wrote its BOOT entry must
+// never verify clean on either runtime.
 
 import (
 	"bufio"

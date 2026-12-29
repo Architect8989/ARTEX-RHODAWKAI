@@ -1077,7 +1077,11 @@ func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T)
 	t.Setenv("ARTEX_LLM_BASE_URL", "")
 	t.Setenv("LLM_BASE_URL", "")
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
-	browserTaskSandboxInfo = taskSandboxRunInfoCheckedContext
+	browserTaskSandboxInfo = func(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+		// PR21: the production var binds scopeStageRoot to "" (legacy caller);
+		// tests restore that same 4-arg shape.
+		return taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID, "")
+	}
 	browserLookupNetIP = func(_ context.Context, _ string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
 	}

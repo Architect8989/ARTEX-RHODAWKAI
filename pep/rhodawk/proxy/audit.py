@@ -151,8 +151,10 @@ def verify_audit_chain(path) -> AuditVerificationResult:
     """Verify a hash-chained audit ledger end-to-end.
 
     Detects: any 1-byte edit to any field, deleted/inserted/swapped lines,
-    truncated JSON, and broken ``seq`` numbering. An empty or absent file
-    verifies as an empty (valid) chain.
+    truncated JSON, and broken ``seq`` numbering. An absent ledger and a
+    ledger with zero entries fail closed (invalid), matching the Go
+    verifier in sandbox/pep_audit.go: a valid PEP always emits a BOOT
+    entry, so an empty chain can never be a healthy deployment.
     """
     path = Path(str(path))
     counts: dict = {}
@@ -163,14 +165,20 @@ def verify_audit_chain(path) -> AuditVerificationResult:
     total = 0
 
     if not path.is_file():
-        return AuditVerificationResult(True, 0, counts, tip,
-                                       manifests, None, None)
+        return AuditVerificationResult(False, 0, counts, tip, manifests,
+                                       "audit ledger not found (fail closed)",
+                                       None)
 
     try:
         entries = _read_chain(path)
     except ValueError as exc:
         return AuditVerificationResult(False, total, counts, tip, manifests,
                                        str(exc), None)
+
+    if not entries:
+        return AuditVerificationResult(
+            False, 0, counts, tip, manifests,
+            "empty audit ledger \u2014 fail closed (no BOOT entry)", 0)
 
     for line_no, entry in entries:
         if not isinstance(entry, dict):

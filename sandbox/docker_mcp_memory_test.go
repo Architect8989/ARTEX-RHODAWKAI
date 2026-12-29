@@ -458,7 +458,7 @@ func TestMCPQueuedCallRejectsReplacedProxy(t *testing.T) {
 	b := newFakeDockerBackend(t, f)
 	tc := seedMCP(t, b)
 	var admitted taskAdmission
-	if _, err := b.ensureTaskStateCaptureAdmitted(t.Context(), tc, nil, nil, nil, nil, nil, WorkerMemoryProfileStandard, &admitted); err != nil {
+	if _, err := b.ensureTaskStateCaptureAdmitted(t.Context(), tc, nil, nil, nil, nil, nil, WorkerMemoryProfileStandard, &admitted, nil); err != nil {
 		t.Fatal(err)
 	}
 	// A different request installed a new proxy while this call waited for the session.
