@@ -355,6 +355,23 @@ services:
       # verifiable via GET /api/audit/{task}/verify. Set ARTEX_PEP_IMAGE=
       # (empty) in .env to fall back to the PR2 egress-proxy-only path.
       ARTEX_PEP_IMAGE: ${ARTEX_PEP_IMAGE:-rhodawk-pep:local}
+      # PR22: OPTIONAL, DEFAULT-OFF operator opt-in for pentesting authorized
+      # private/internal networks (enterprise VPCs, staging LANs, on-prem
+      # subnets). Comma-separated RFC1918/IPv6-ULA CIDRs ONLY — the runner
+      # validates strictly at startup and refuses to start on anything broader
+      # or outside those families (0.0.0.0/0, ::/0, public IPs, loopback,
+      # link-local/IMDS, CGNAT, cloud metadata incl. fd00:ec2::254/128 inside
+      # fc00::/7, multicast, reserved, documentation). A listed CIDR admits a
+      # private target ONLY when it ALSO matches the task's compiled scope
+      # manifest allow rules AND misses every exclusion, including the runner's
+      # dynamically discovered never_cidrs (Docker gateways, control-plane
+      # subnets, host addresses), which are always forwarded into each
+      # artex-pep-<task> as RHODAWK_PEP_NEVER_CIDRS. The setting is never
+      # agent- or API-controllable, and the effective list is visible on
+      # GET /v1/health (allow_private_cidrs). Unset (default): every private
+      # target stays blocked, byte-for-byte identical to the historical
+      # behavior. Set in .env, e.g. RHODAWK_PEP_ALLOW_PRIVATE_CIDRS=10.20.0.0/24
+      RHODAWK_PEP_ALLOW_PRIVATE_CIDRS: "${RHODAWK_PEP_ALLOW_PRIVATE_CIDRS:-}"
       ARTEX_EGRESS_UPSTREAM_PROXY: ${ARTEX_EGRESS_UPSTREAM_PROXY:-}
       ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE: ${ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}

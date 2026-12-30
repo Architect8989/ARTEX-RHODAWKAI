@@ -514,6 +514,11 @@ type HealthResponse struct {
 	// EgressUpstreamProxyConfigured reports whether ARTEX_EGRESS_UPSTREAM_PROXY
 	// is configured on the runner without exposing the proxy URL or credentials.
 	EgressUpstreamProxyConfigured bool `json:"egress_upstream_proxy_configured,omitempty"`
+	// AllowPrivateCIDRs is the operator's fail-closed RFC1918/ULA target
+	// opt-in (PR22, EnvPEPAllowPrivateCIDRS) as the runner forwarded it into
+	// the PEPs. Always present (an empty list = the default-off posture), so
+	// an operator can verify exactly what their deployment opted into.
+	AllowPrivateCIDRs []string `json:"allow_private_cidrs"`
 	// NeverCIDRs reports infrastructure hard-deny CIDRs known to this runner
 	// (common hard-deny list plus backend cluster/bridge subnets and gateways)
 	// so panel-side egress policies can enforce the same floor.

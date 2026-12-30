@@ -258,6 +258,17 @@ func buildBackend() (sandbox.Backend, error) {
 		if heavyErr != nil {
 			return nil, heavyErr
 		}
+		// PR22: the fail-closed operator opt-in for RFC1918/ULA targets.
+		// Parsed and bounded HERE (runner-only): a malformed entry, a public,
+		// loopback, link-local, CGNAT, documentation or cloud-metadata CIDR
+		// refuses the start instead of widening containment. Empty (default)
+		// keeps every private target blocked, byte for byte. The validated
+		// list is forwarded into each artex-pep-<task> and reported on
+		// /v1/health; it never reaches a worker container or an API surface.
+		pepAllowPrivateCIDRs, pepAllowErr := sandbox.ParseAllowPrivateCIDRs(os.Getenv(sandbox.EnvPEPAllowPrivateCIDRs))
+		if pepAllowErr != nil {
+			return nil, pepAllowErr
+		}
 		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t upstream_proxy=%t worker_memory_mib=%d heavy_memory_mib=%d", sock, len(adbEndpoints), adbSerial != "", upstreamProxy != "", standardWorkerMiB, heavyWorkerMiB)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			Landlock:             landlockMode,
@@ -267,6 +278,7 @@ func buildBackend() (sandbox.Backend, error) {
 			WorkerImage:          workerImage,
 			ProxyImage:           proxyImage,
 			PEPImage:             pepImage,
+			PEPAllowPrivateCIDRs: pepAllowPrivateCIDRs,
 			WorkspaceRoot:        wsRoot,
 			HostWorkspaceRoot:    envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
 			AuditRoot:            auditRoot,
