@@ -122,6 +122,11 @@ class Supervisor:
             planes.append("dns")
         if self.enable_socks:
             planes.append("socks5")
+        # PR22: the private-target opt-in is tamper-evident audit state —
+        # the sorted CIDR strings ([]) when the deployment did not opt in,
+        # and how many runtime never_cidrs the runner forwarded. Extra
+        # fields are hashed into the entry, so the Go and Python verifiers
+        # detect any later edit without a schema change.
         self.audit.boot(extra={
             "supervisor": "3-plane",
             "planes": planes,
@@ -130,6 +135,9 @@ class Supervisor:
             "dns_port": self.config.dns_listen_port,
             "socks_port": self.config.socks_listen_port,
             "program_handle": self.engine.manifest.program_handle,
+            "allow_private_cidrs": sorted(
+                str(net) for net in self.config.allow_private_cidrs),
+            "never_cidrs_count": len(self.config.never_cidrs),
         })
 
     def _mitm_argv(self) -> list:

@@ -71,6 +71,55 @@ _RFC1918_V4 = (
 _IPV6_ULA = (ipaddress.ip_network("fc00::/7"),)
 _IPV6_LINK_LOCAL = (ipaddress.ip_network("fe80::/10"),)
 
+# Cloud instance-metadata endpoints (PR22): the canonical list mirrors the Go
+# runner's internal/managementnet metadataAddrs/metadataPrefixes so every
+# guard refuses the same set. These are blocked UNCONDITIONALLY — before any
+# allow_private_cidrs relaxation — because several of them sit inside the
+# operator-allowable private space (fd00:ec2::/32 is inside fc00::/7) and a
+# workload reads its cloud credentials from them.
+_CLOUD_METADATA_V4 = tuple(
+    ipaddress.ip_address(a) for a in (
+        "100.100.100.200",    # Alibaba Cloud (CGNAT range)
+        "168.63.129.16",      # Azure WireServer / metadata
+        "169.254.169.254",    # AWS/GCP/Azure IMDS (link-local)
+        "192.0.0.192",        # Oracle Cloud Infrastructure Classic
+    )
+)
+_CLOUD_METADATA_V6 = tuple(
+    ipaddress.ip_address(a) for a in (
+        "fd00:ec2::254",       # AWS IMDS over IPv6
+        "fd00:ec2::23",        # ECS task metadata / EKS Pod Identity over IPv6
+        "fd20:ce::254",        # GCP workload metadata server over IPv6
+        "fd00:c1::a9fe:a9fe",  # Oracle Cloud Infrastructure over IPv6
+        "fd00:42::42",         # Scaleway over IPv6
+        "fd00:a9fe:a9fe::1",   # Akamai (Linode) over IPv6
+        "fd00:100::100:200",   # reported for Alibaba Cloud over IPv6
+    )
+)
+_CLOUD_METADATA_V6_PREFIXES = (
+    ipaddress.ip_network("fd00:ec2::/32"),  # AWS: IMDS, ECS endpoint, VPC resolver, time
+)
+
+
+def _is_cloud_metadata(cand) -> bool:
+    """True when the (already form-classified) address is a cloud instance
+    metadata endpoint. Never relaxable, not even by allow_private_cidrs."""
+    if cand.version == 4:
+        return any(cand == a for a in _CLOUD_METADATA_V4)
+    if any(cand == a for a in _CLOUD_METADATA_V6):
+        return True
+    return any(cand in net for net in _CLOUD_METADATA_V6_PREFIXES)
+
+
+def _in_allow_private(cand, allow_private_cidrs) -> bool:
+    """Same-version containment of cand in the operator's allow_private_cidrs.
+    The relaxation never crosses families: an IPv4 allow list admits no IPv6
+    address and vice versa (mapped forms are classified by their IPv4 self)."""
+    if not allow_private_cidrs:
+        return False
+    return any(cand in net for net in allow_private_cidrs
+               if net.version == cand.version)
+
 
 @dataclass
 class DnsGuardResult:
@@ -101,7 +150,8 @@ def _is_documentation_ip(ip_obj) -> bool:
 
 def classify_ip_safety(ip_str: str, excluded_cidrs=(),
                        allow_loopback: bool = False,
-                       allow_doc_ranges: bool = False) -> tuple:
+                       allow_doc_ranges: bool = False,
+                       allow_private_cidrs=()) -> tuple:
     """Classify one IP literal. Returns ``(allowed, reason)``.
 
     ``reason`` is "" when allowed, else a deterministic
@@ -112,9 +162,23 @@ def classify_ip_safety(ip_str: str, excluded_cidrs=(),
     are treated as safe — that flag is set programmatically by tests,
     never by an environment variable.
 
+    ``allow_private_cidrs`` (PR22) is the operator's fail-closed opt-in for
+    RFC1918/ULA targets: an RFC1918 (10/8, 172.16/12, 192.168/16) or IPv6
+    ULA (fc00::/7) address is permitted ONLY when it falls inside one of
+    these networks of the SAME address family, and the ``excluded_cidrs``
+    check below still runs afterwards — manifest exclusions and the
+    runner's runtime ``never_cidrs`` ALWAYS win over the relaxation. It is
+    ``()`` on every non-target path (passive-intel, OOB collab), so a
+    rebinding third-party name can never pivot into the private space.
+    Cloud instance-metadata endpoints (including ``fd00:ec2::254`` inside
+    fc00::/7) stay blocked unconditionally.
+
     IPv4-mapped IPv6 (``::ffff:a.b.c.d``) inspects BOTH the IPv6 address
     and its unwrapped IPv4 form, so ``::ffff:169.254.169.254``,
-    ``::ffff:127.0.0.1`` and ``::ffff:10.0.0.1`` are always blocked.
+    ``::ffff:127.0.0.1`` and ``::ffff:10.0.0.1`` are always blocked; a
+    mapped form of an ALLOWED private IPv4 target (``::ffff:10.20.0.5``)
+    follows the exact same triple-gate as its IPv4 self because
+    ``_classify_form`` judges both candidates by the same unwrapped form.
     """
     raw = str(ip_str or "").strip().strip("[]")
     try:
@@ -159,19 +223,29 @@ def classify_ip_safety(ip_str: str, excluded_cidrs=(),
             return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
         if cand.is_link_local:                       # 169.254/16 incl. IMDS
             return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
+        if _is_cloud_metadata(cand):                 # PR22: never relaxable
+            return (False, f"BLOCKED_METADATA_IP:{cand}")
         if cand.version == 4:
             if any(cand in net for net in _RFC1918_V4):
-                return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
-            if cand in _CGNAT:                       # RFC 6598 / Tailscale
+                # PR22: the operator's fail-closed opt-in admits an RFC1918
+                # target ONLY inside allow_private_cidrs; excluded_cidrs (the
+                # manifest exclusions plus the runner's runtime never_cidrs)
+                # still run below and ALWAYS win.
+                if not _in_allow_private(cand, allow_private_cidrs):
+                    return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
+            elif cand in _CGNAT:                     # RFC 6598 / Tailscale
                 return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
         else:
             if any(cand in net for net in _IPV6_ULA):
-                return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
-            if any(cand in net for net in _IPV6_LINK_LOCAL):
+                if not _in_allow_private(cand, allow_private_cidrs):
+                    return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
+            elif any(cand in net for net in _IPV6_LINK_LOCAL):
                 return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
         # Belt-and-braces: the stdlib's own private classification also
-        # covers 0.0.0.0/8, 100.64/10 (py>=3.13), TEST-NETs and more.
-        if cand.is_private:
+        # covers 0.0.0.0/8, 100.64/10 (py>=3.13), TEST-NETs and more. The
+        # RFC1918/ULA relaxation above already cleared those two families —
+        # is_private is True for them too, so skip re-blocking here.
+        if cand.is_private and not _in_allow_private(cand, allow_private_cidrs):
             return (False, f"BLOCKED_NON_PUBLIC_IP:{cand}")
 
     # Manifest/policy CIDR exclusions — checked per candidate form so an
@@ -218,6 +292,7 @@ class DnsGuard:
                  cname_denylist=(),
                  allow_loopback: bool = False,
                  allow_doc_ranges: bool = False,
+                 allow_private_cidrs=(),
                  max_cname_hops: int = 8,
                  dns_timeout: float = 2.0,
                  resolver=None):
@@ -226,6 +301,11 @@ class DnsGuard:
         self.cname_denylist = tuple(cname_denylist or ())
         self.allow_loopback = bool(allow_loopback)
         self.allow_doc_ranges = bool(allow_doc_ranges)
+        # PR22: the operator's RFC1918/ULA opt-in (fail-closed, runner env
+        # only). () keeps the historical all-private-blocked behavior; the
+        # per-call override (verify_host(..., allow_private_cidrs=())) keeps
+        # the passive-intel and OOB-collab paths on the strict default.
+        self.allow_private_cidrs = tuple(allow_private_cidrs or ())
         self.max_cname_hops = max(1, int(max_cname_hops))
         self.dns_timeout = float(dns_timeout)
         self._resolver = resolver         # injectable seam (tests/hermetic)
@@ -300,8 +380,17 @@ class DnsGuard:
             return f"BLOCKED_3RD_PARTY_SAAS_CNAME:{name}"
         return None
 
-    def verify_host(self, host: str) -> DnsGuardResult:
-        """Full pre-flight verification for one authority hostname."""
+    def verify_host(self, host: str,
+                    allow_private_cidrs=None) -> DnsGuardResult:
+        """Full pre-flight verification for one authority hostname.
+
+        ``allow_private_cidrs`` (PR22) defaults to the guard's configured
+        opt-in (the deployment's ``RHODAWK_PEP_ALLOW_PRIVATE_CIDRS``);
+        non-target paths (passive-intel, OOB collab, passive CDN) pass
+        ``()`` explicitly so a rebinding third-party name can never pivot
+        into the authorized private space."""
+        if allow_private_cidrs is None:
+            allow_private_cidrs = self.allow_private_cidrs
         host = _normalize_host(host)
         if not host:
             return DnsGuardResult(False, "BLOCKED_EMPTY_DNS_RECORDS:")
@@ -321,7 +410,8 @@ class DnsGuard:
                 ok, reason = classify_ip_safety(
                     bare, self.excluded_cidrs,
                     allow_loopback=self.allow_loopback,
-                    allow_doc_ranges=self.allow_doc_ranges)
+                    allow_doc_ranges=self.allow_doc_ranges,
+                    allow_private_cidrs=allow_private_cidrs)
                 if ok:
                     return DnsGuardResult(True, "LITERAL_PUBLIC_IP_OK",
                                           pinned_ip=bare, resolved_ips=[bare])
@@ -378,7 +468,8 @@ class DnsGuard:
             ok, reason = classify_ip_safety(
                 ip, self.excluded_cidrs,
                 allow_loopback=self.allow_loopback,
-                allow_doc_ranges=self.allow_doc_ranges)
+                allow_doc_ranges=self.allow_doc_ranges,
+                allow_private_cidrs=allow_private_cidrs)
             if not ok:
                 return DnsGuardResult(False, reason,
                                       resolved_ips=[str(i) for i in ips],

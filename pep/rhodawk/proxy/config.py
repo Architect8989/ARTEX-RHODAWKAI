@@ -19,6 +19,7 @@ stay clean.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from dataclasses import dataclass, field, fields
@@ -339,6 +340,99 @@ def load_policy_overlay(path) -> ProxyPolicyOverlay:
     return ProxyPolicyOverlay.from_dict(raw)
 
 
+# ── PR22: fail-closed operator opt-in for private/internal targets ───────────
+# RHODAWK_PEP_ALLOW_PRIVATE_CIDRS admits RFC1918/ULA targets inside a strictly
+# validated operator allowlist; RHODAWK_PEP_NEVER_CIDRS carries the runner's
+# dynamically discovered infrastructure exclusions into every PEP. Both parse
+# fail-closed: a malformed entry refuses the PEP boot. Neither is ever
+# agent- or API-controllable — the environment comes from the artex-runner
+# deployment only.
+
+_RFC1918_V4_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+_IPV6_ULA_NET = ipaddress.ip_network("fc00::/7")
+# Cloud instance-metadata endpoints that sit INSIDE the allowable space and
+# must never appear as an explicit allow entry (fd00:ec2::254 is inside
+# fc00::/7; the runtime guard blocks them regardless — this rejects the
+# exact-entry misconfiguration at boot).
+_METADATA_ENDPOINT_STRINGS = frozenset({
+    "100.100.100.200/32", "168.63.129.16/32", "169.254.169.254/32",
+    "192.0.0.192/32",
+    "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128",
+    "fd00:c1::a9fe:a9fe/128", "fd00:42::42/128", "fd00:a9fe:a9fe::1/128",
+    "fd00:100::100:200/128",
+})
+
+
+def _parse_cidr_list(raw, var_name: str, containment_nets=None) -> tuple:
+    """Parse a comma-separated CIDR list strictly. Every entry must parse as
+    an IPv4/IPv6 network (bare IPs are normalized to /32 or /128; host bits
+    are masked, ``10.20.0.5/24`` becomes ``10.20.0.0/24``). When
+    ``containment_nets`` is given, every entry must be strictly contained in
+    one of them — anything broader (0.0.0.0/0, ::/0), outside (public,
+    documentation, multicast, reserved) or in a protected range (loopback,
+    link-local/IMDS, CGNAT, cloud metadata) raises ``ValueError``: the PEP
+    refuses to boot rather than widen egress on a bad configuration."""
+    text = str(raw or "").strip()
+    if not text:
+        return ()
+    nets = []
+    for entry in text.split(","):
+        entry = entry.strip()
+        if not entry:
+            raise ValueError(
+                f"{var_name}: empty CIDR entry in {text!r} (fail closed)")
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+        except ValueError as exc:
+            raise ValueError(
+                f"{var_name}: malformed CIDR entry {entry!r}: {exc}"
+                " (fail closed)") from exc
+        if containment_nets is not None:
+            if not any(net.subnet_of(big) for big in containment_nets
+                       if big.version == net.version):
+                raise ValueError(
+                    f"{var_name}: entry {entry!r} (normalized {net}) is not "
+                    "strictly contained in RFC1918 (10.0.0.0/8, 172.16.0.0/12,"
+                    " 192.168.0.0/16) or IPv6 ULA (fc00::/7) — refusing to "
+                    "boot (fail closed)")
+            if str(net) in _METADATA_ENDPOINT_STRINGS:
+                raise ValueError(
+                    f"{var_name}: entry {entry!r} is a cloud instance-metadata"
+                    " endpoint and must never be allowed (fail closed)")
+        nets.append(net)
+    # De-duplicate preserving operator order.
+    seen = set()
+    out = []
+    for net in nets:
+        if net not in seen:
+            seen.add(net)
+            out.append(net)
+    return tuple(out)
+
+
+def parse_private_cidr_optin(raw) -> tuple:
+    """Strict parser for ``RHODAWK_PEP_ALLOW_PRIVATE_CIDRS``: a
+    comma-separated list of RFC1918/ULA CIDRs (bare IPs normalized to
+    host routes). Default (unset/empty) is ``()`` — the historical
+    all-private-blocked behavior. Anything outside RFC1918/ULA, any cloud
+    metadata entry, and any malformed entry raise ``ValueError``."""
+    return _parse_cidr_list(raw, "RHODAWK_PEP_ALLOW_PRIVATE_CIDRS",
+                            containment_nets=_RFC1918_V4_NETS
+                            + (_IPV6_ULA_NET,))
+
+
+def parse_never_cidrs(raw) -> tuple:
+    """Strict parser for ``RHODAWK_PEP_NEVER_CIDRS`` — the runner's runtime
+    infrastructure exclusions (Docker gateways, control-plane subnets, host
+    addresses). No containment restriction: these are exclusions, so a
+    broad entry only ever TIGHTENS. Malformed entries raise ``ValueError``."""
+    return _parse_cidr_list(raw, "RHODAWK_PEP_NEVER_CIDRS")
+
+
 @dataclass
 class ProxyConfig:
     """Deployment configuration for one PEP instance.
@@ -376,6 +470,15 @@ class ProxyConfig:
     dns_upstreams: tuple = ()
     dns_listen_port: int = 53
     socks_listen_port: int = 1080
+    # ── PR22: fail-closed private-target opt-in (operator/runner env ONLY) ─
+    # allow_private_cidrs admits RFC1918/ULA targets inside the operator's
+    # strictly validated allowlist (default () = all private blocked, the
+    # historical behavior). never_cidrs carries the runner's dynamically
+    # discovered infrastructure exclusions and is merged into the policy
+    # engine's excluded_cidrs UNCONDITIONALLY — manifest/overlay can never
+    # remove them. Both parse fail-closed (ValueError) in from_env.
+    allow_private_cidrs: tuple = ()
+    never_cidrs: tuple = ()
 
     def __post_init__(self):
         self.manifest_path = Path(str(self.manifest_path)).expanduser()
@@ -458,6 +561,14 @@ class ProxyConfig:
             # off: an env var must never be able to widen egress by accident.
             passive_intel_enabled=(env("RHODAWK_PEP_PASSIVE_INTEL") or "")
             .strip().lower() in ("1", "true", "yes", "on"),
+            # PR22: the private-target opt-in and the runner's runtime never
+            # CIDRs. Both fail closed on any malformed or (for the opt-in)
+            # out-of-bounds entry: the PEP refuses to boot rather than widen
+            # or weaken containment on a bad configuration.
+            allow_private_cidrs=parse_private_cidr_optin(
+                env("RHODAWK_PEP_ALLOW_PRIVATE_CIDRS")),
+            never_cidrs=parse_never_cidrs(
+                env("RHODAWK_PEP_NEVER_CIDRS")),
         )
 
     def load_overlay(self) -> ProxyPolicyOverlay:
