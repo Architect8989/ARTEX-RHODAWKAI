@@ -246,9 +246,22 @@ class ProxyPolicyEngine:
             self.overlay = ProxyPolicyOverlay.from_dict(self.overlay)
 
         # ── CIDRs: manifest allow + manifest exclude + overlay extras ───
+        # PR22: the runner's runtime never_cidrs ($RHODAWK_PEP_NEVER_CIDRS —
+        # Docker gateways, control-plane subnets, host addresses discovered
+        # at runner startup) merge UNCONDITIONALLY: no manifest, overlay or
+        # env combination can ever remove them, so even a broad operator
+        # opt-in like 10.0.0.0/8 keeps the enclave's own infrastructure
+        # blocked without hardcoding a single address.
         self.allow_cidrs = _extract_cidrs(self.manifest.allow_patterns)
-        self.excluded_cidrs = _extract_cidrs(self.manifest.exclude_patterns) \
-            + _extract_cidrs(self.overlay.extra_cidr_exclusions)
+        self.excluded_cidrs = (_extract_cidrs(self.manifest.exclude_patterns)
+                               + _extract_cidrs(self.overlay.extra_cidr_exclusions)
+                               + tuple(getattr(config, "never_cidrs", ()) or ()))
+        # PR22: the operator's fail-closed RFC1918/ULA opt-in (default () =
+        # the historical all-private-blocked behavior). Applied ONLY on
+        # target-manifest paths — never on passive-intel or OOB-collab
+        # lookups, and always under the excluded_cidrs gate above.
+        self.allow_private_cidrs = tuple(
+            getattr(config, "allow_private_cidrs", ()) or ())
 
         # ── L7 path exclusions already present in the compiled manifest ─
         # Path-bearing exclusion patterns ("app.example/private") are enforced
@@ -292,6 +305,7 @@ class ProxyPolicyEngine:
             cname_denylist=self.overlay.effective_cname_denylist,
             allow_loopback=bool(self.overlay.allow_loopback_targets),
             allow_doc_ranges=bool(allow_doc_ranges),
+            allow_private_cidrs=self.allow_private_cidrs,
             max_cname_hops=config.max_cname_hops,
             dns_timeout=config.dns_timeout,
             resolver=resolver,
@@ -366,10 +380,15 @@ class ProxyPolicyEngine:
 
     def _gate4_allowlisted(self, scheme: str, host: str, path: str) -> bool:
         """Structured allowlist: ScopeChecker on the full URL, or a literal
-        IP inside a manifest allow CIDR."""
+        IP inside a manifest allow CIDR. An IPv4-mapped literal
+        (``::ffff:10.20.0.5``) is judged by its unwrapped IPv4 form — the
+        same discipline the DNS guard's classifier applies — so a mapped
+        form of an allowed target follows the exact same gate."""
         host = host.strip().strip("[]").lower()
         if _is_literal_ip(host):
             ip = ipaddress.ip_address(host)
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
             for net in self.allow_cidrs:
                 try:
                     if ip in net:
@@ -483,7 +502,14 @@ class ProxyPolicyEngine:
         # Gate 6 — pre-flight DNS/CNAME/IP safety + pinning (ALSO for the
         # CONNECT-exempt planes — fail closed on SSRF/rebinding).
         if do_dns:
-            dns_res = self.dns_guard.verify_host(ctx.host)
+            # PR22: the private-target opt-in applies ONLY to target-manifest
+            # authorities. The CONNECT-exempt planes (passive CDN, passive
+            # intel, OOB collab) always verify with an EMPTY allow set, so a
+            # rebinding third-party name can never pivot into the authorized
+            # private space.
+            dns_res = self.dns_guard.verify_host(
+                ctx.host,
+                allow_private_cidrs=() if connect_exempt else None)
             if not dns_res.allowed:
                 return PolicyDecision.block(
                     dns_res.reason,
@@ -581,6 +607,23 @@ class ProxyPolicyEngine:
             return (True, "")
         return (False, f"OUT_OF_SCOPE_DNS:{qname}")
 
+    def is_dns_target_name(self, qname: str) -> bool:
+        """PR22: True when ``qname`` is a manifest TARGET name (its lookup
+        answers may admit the operator's allow_private_cidrs). Passive-intel,
+        passive-CDN and OOB-collab names verify strictly — their lookups
+        always run with an EMPTY private opt-in so a rebinding third-party
+        name can never pivot into the authorized private space. Exclusions
+        win first, mirroring is_dns_query_allowed's order."""
+        qname = str(qname or "").strip().strip("[]").lower().rstrip(".")
+        if not qname or qname in METADATA_HOSTNAMES:
+            return False
+        if self._gate1_excluded(qname):
+            return False
+        try:
+            return bool(self.host_checker.is_in_scope(f"https://{qname}/"))
+        except Exception:
+            return False
+
     def evaluate_l4_connect(self, host: str, port,
                             client_ip: str = "") -> PolicyDecision:
         """Plane 3 (v2.2.0) pre-connect gate for SOCKS5 CONNECT — runs
@@ -625,7 +668,9 @@ class ProxyPolicyEngine:
                 f"HOST_NOT_IN_ALLOWLIST:{host}", extra=plane_extra)
         # DNSGuard verification + pinning (literal IPs classify without
         # DNS; domains resolve through the injectable resolver seam).
-        dns_res = self.dns_guard.verify_host(host)
+        # PR22: collab L4 authorities verify with an EMPTY private opt-in.
+        dns_res = self.dns_guard.verify_host(
+            host, allow_private_cidrs=() if col_rule else None)
         if not dns_res.allowed:
             return PolicyDecision.block(
                 dns_res.reason,
@@ -711,8 +756,10 @@ class ProxyPolicyEngine:
                         extra={"category": "passive_intel",
                                "matched_rule": pi_rule})
                 # DNSGuard STILL runs — a passive-intel host must never
-                # become an SSRF/rebinding primitive (fail closed).
-                dns_res = self.dns_guard.verify_host(ctx.host)
+                # become an SSRF/rebinding primitive (fail closed). PR22:
+                # with an EMPTY private opt-in, always.
+                dns_res = self.dns_guard.verify_host(
+                    ctx.host, allow_private_cidrs=())
                 if not dns_res.allowed:
                     return PolicyDecision.block(
                         dns_res.reason,
@@ -744,7 +791,8 @@ class ProxyPolicyEngine:
             # empty; populated only via overlay/CLI/env).
             col_rule = self._collab_match(ctx.host)
             if col_rule:
-                dns_res = self.dns_guard.verify_host(ctx.host)
+                dns_res = self.dns_guard.verify_host(
+                    ctx.host, allow_private_cidrs=())
                 if not dns_res.allowed:
                     return PolicyDecision.block(
                         dns_res.reason,

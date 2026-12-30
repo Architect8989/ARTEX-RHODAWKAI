@@ -336,7 +336,7 @@ class ScopedDNSServer:
             return build_reply(qid, question, RCODE_SERVFAIL)
 
         # ── Answer-time scrubbing (reuse DnsGuard classification) ───────
-        block_reason = self._scrub_reply(reply)
+        block_reason = self._scrub_reply(reply, qname)
         if block_reason:
             self.stats["refused_scrub"] += 1
             self._audit_event("BLOCK", block_reason, "DNS_BLOCK", qname,
@@ -402,9 +402,15 @@ class ScopedDNSServer:
             return (None, "timeout-or-refused")
         return (bytes(reply), "")
 
-    def _scrub_reply(self, reply: bytes) -> str:
+    def _scrub_reply(self, reply: bytes, qname: str = "") -> str:
         """Inspect ALL A/AAAA/CNAME records of an upstream reply. Returns ""
-        when the reply is clean, else the DNSGuard block reason."""
+        when the reply is clean, else the DNSGuard block reason.
+
+        PR22: the operator's allow_private_cidrs opt-in applies ONLY when the
+        queried name is a manifest TARGET (is_dns_target_name). Passive-intel,
+        passive-CDN and OOB-collab names (allowed at the query gate) scrub
+        with an EMPTY opt-in, so a rebinding third-party name can never
+        answer into the authorized private space."""
         try:
             _qid, _flags, qdcount, _ancount, _nscount, _arcount = \
                 struct.unpack(">6H", reply[:_HEADER_LEN])
@@ -426,6 +432,9 @@ class ScopedDNSServer:
                 offset += rdlen
                 if rclass != QCLASS_IN:
                     continue
+                allow_private = (guard.allow_private_cidrs
+                                 if self.engine.is_dns_target_name(qname)
+                                 else ())
                 if rtype == QTYPE_A and len(rdata) == 4:
                     name_reason = guard.answer_name_blocked(owner)
                     if name_reason:
@@ -434,7 +443,8 @@ class ScopedDNSServer:
                     ok, reason = classify_ip_safety(
                         ip, guard.excluded_cidrs,
                         allow_loopback=guard.allow_loopback,
-                        allow_doc_ranges=guard.allow_doc_ranges)
+                        allow_doc_ranges=guard.allow_doc_ranges,
+                        allow_private_cidrs=allow_private)
                     if not ok:
                         return reason
                 elif rtype == QTYPE_AAAA and len(rdata) == 16:
@@ -445,7 +455,8 @@ class ScopedDNSServer:
                     ok, reason = classify_ip_safety(
                         ip, guard.excluded_cidrs,
                         allow_loopback=guard.allow_loopback,
-                        allow_doc_ranges=guard.allow_doc_ranges)
+                        allow_doc_ranges=guard.allow_doc_ranges,
+                        allow_private_cidrs=allow_private)
                     if not ok:
                         return reason
                 elif rtype == QTYPE_CNAME:

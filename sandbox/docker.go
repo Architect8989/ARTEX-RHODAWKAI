@@ -92,6 +92,12 @@ type DockerConfig struct {
 	// Empty keeps the pre-PR3 behavior byte-for-byte: no PEP container, no
 	// manifest staging, no upstream env. The Kubernetes backend ignores it.
 	PEPImage string
+	// PEPAllowPrivateCIDRs is the operator's fail-closed opt-in for
+	// RFC1918/ULA targets (EnvPEPAllowPrivateCIDRS, parsed with
+	// ParseAllowPrivateCIDRs — empty keeps every private target blocked).
+	// The runner forwards it into every spawned artex-pep-<task>; it never
+	// reaches a worker container or a task/scope API surface.
+	PEPAllowPrivateCIDRs []string
 	// EgressUpstreamProxy is the operator's proxy that the task egress proxies
 	// open every connection to a target through (EnvEgressUpstreamProxy, checked
 	// with ParseUpstreamProxy). Empty connects directly.
@@ -861,6 +867,12 @@ func (b *DockerBackend) createNetwork(ctx context.Context, name string, payload 
 // configured on this Docker runner without disclosing its URL or credentials.
 func (b *DockerBackend) EgressUpstreamProxyConfigured() bool {
 	return b.cfg.EgressUpstreamProxy != ""
+}
+
+// PEPAllowPrivateCIDRs returns the operator's validated RFC1918/ULA target
+// opt-in (empty = default-off posture) for /v1/health and the PEP env.
+func (b *DockerBackend) PEPAllowPrivateCIDRs() []string {
+	return b.cfg.PEPAllowPrivateCIDRs
 }
 
 // InfrastructureNeverCIDRs returns the common hard-deny CIDRs plus the Docker
@@ -1980,6 +1992,34 @@ func (b *DockerBackend) stageTaskPEPManifestSealed(manifestPath, fpPath string, 
 	return sha, nil
 }
 
+// pepEnv builds the artex-pep-<task> environment: the compose-equivalent
+// base, the runner's runtime never_cidrs (ALWAYS forwarded, even empty — the
+// PEP merges them into its excluded_cidrs unconditionally, so Docker
+// gateways, control-plane subnets and the host stay blocked without a single
+// hardcoded address), and the operator's private-target opt-in ONLY when
+// configured (PR22: default-off, RFC1918/ULA-bounded, never agent-visible).
+func pepEnv(b *DockerBackend, never string) []string {
+	env := []string{
+		"RHODAWK_SCOPE_MANIFEST=/etc/rhodawk/compiled_scope.json",
+		"RHODAWK_PROXY_AUDIT_LOG=" + PEPAuditDir + "/audit_chain.jsonl",
+		"RHODAWK_PROXY_CA_DIR=" + PEPCAKeyDir,
+		"RHODAWK_PROXY_CA_PUB_DIR=" + PEPCAPubDir,
+		// PR5: relax the ledger's READ side only — audit dir 0755 and
+		// ledger 0644 so the artex API server (egress-audit mounted
+		// read-only) can verify the hash chain. Writes stay exclusive to
+		// 10003:10003 (no non-owner write bit on the dir), and the
+		// private CA keeps its strict 0700.
+		"RHODAWK_PROXY_AUDIT_DIR_MODE=0755",
+		"RHODAWK_PROXY_AUDIT_FILE_MODE=0644",
+	}
+	env = append(env, EnvPEPNeverCIDRs+"="+never)
+	if len(b.cfg.PEPAllowPrivateCIDRs) > 0 {
+		env = append(env, EnvPEPAllowPrivateCIDRs+"="+
+			strings.Join(b.cfg.PEPAllowPrivateCIDRs, ","))
+	}
+	return env
+}
+
 // ensureTaskPEP provisions artex-pep-<task> and waits for its strict 3-plane
 // healthcheck. Caller holds tc.cleanupMu and has already staged the manifest.
 //
@@ -1993,7 +2033,7 @@ func (b *DockerBackend) stageTaskPEPManifestSealed(manifestPath, fpPath string, 
 //
 // Fail closed: every failure removes the container and returns an error, and
 // the caller refuses to create the egress proxy or the worker.
-func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, netName string) (string, error) {
+func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, netName, never string) (string, error) {
 	taskID := tc.taskID
 	pepName := PEPName(taskID)
 	// The old PEP goes first: it must not outlive a failed replacement, and
@@ -2040,19 +2080,7 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	spec := map[string]any{
 		"Image": b.cfg.PEPImage,
 		"User":  fmt.Sprintf("%d:%d", PEPUID, PEPGID),
-		"Env": []string{
-			"RHODAWK_SCOPE_MANIFEST=/etc/rhodawk/compiled_scope.json",
-			"RHODAWK_PROXY_AUDIT_LOG=" + PEPAuditDir + "/audit_chain.jsonl",
-			"RHODAWK_PROXY_CA_DIR=" + PEPCAKeyDir,
-			"RHODAWK_PROXY_CA_PUB_DIR=" + PEPCAPubDir,
-			// PR5: relax the ledger's READ side only — audit dir 0755 and
-			// ledger 0644 so the artex API server (egress-audit mounted
-			// read-only) can verify the hash chain. Writes stay exclusive to
-			// 10003:10003 (no non-owner write bit on the dir), and the
-			// private CA keeps its strict 0700.
-			"RHODAWK_PROXY_AUDIT_DIR_MODE=0755",
-			"RHODAWK_PROXY_AUDIT_FILE_MODE=0644",
-		},
+		"Env":   pepEnv(b, never),
 		"Labels": map[string]string{
 			LabelTask:      taskID,
 			LabelComponent: ComponentPEP,
@@ -2659,7 +2687,10 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		var pepAddr string
 		if pepEnabled {
 			var err error
-			if pepAddr, err = b.ensureTaskPEP(ctx, tc, netName); err != nil {
+			// PR22: the same runtime never_cidrs the egress proxy gets are
+			// forwarded into the PEP (RHODAWK_PEP_NEVER_CIDRS) so the PEP's
+			// exclusions cover the enclave's own infrastructure too.
+			if pepAddr, err = b.ensureTaskPEP(ctx, tc, netName, never); err != nil {
 				return nil, err
 			}
 			proxyEnv = append(proxyEnv,

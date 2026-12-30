@@ -180,6 +180,16 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ PEPEnabled() bool }); ok {
 		resp.PEPEnabled = reporter.PEPEnabled()
 	}
+	// PR22: the private-target opt-in as validated at startup (nil/empty =
+	// default-off). Reported unconditionally so an operator can audit the
+	// exact egress posture of their deployment.
+	if reporter, ok := rs.backend.(interface{ PEPAllowPrivateCIDRs() []string }); ok {
+		allow := reporter.PEPAllowPrivateCIDRs()
+		if allow == nil {
+			allow = []string{}
+		}
+		resp.AllowPrivateCIDRs = allow
+	}
 	if reporter, ok := rs.backend.(workerMemoryProfilesReporter); ok {
 		standard, heavy := reporter.WorkerMemoryProfiles()
 		if standard > 0 {
