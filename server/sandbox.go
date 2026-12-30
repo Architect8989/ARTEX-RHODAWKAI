@@ -96,6 +96,11 @@ func probeSandbox(ctx context.Context, mode string, client SandboxClient) sandbo
 		r.err = fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
 	default:
 		r.health = h
+		// L1/P18-1/S5: arm PEP mode on first healthy runner sighting; never disarm.
+		// The panel-side egress guard must fail closed if PEP was ever enabled.
+		if h.PEPEnabled {
+			sandbox.SetPEPModeEnabled(true)
+		}
 	}
 	return r
 }
