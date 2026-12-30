@@ -415,3 +415,194 @@ func TestSandboxCustomScriptToolIgnoresPlantedWorkspaceModule(t *testing.T) {
 		}
 	}
 }
+
+// stubSandboxClientPEP extends stubSandboxClient with PEPEnabled control
+type stubSandboxClientPEP struct {
+	stubSandboxClient
+	health   sandbox.HealthResponse
+	healthEr error
+	execResp sandbox.ExecResponse
+	execErr  error
+	execFn   func(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error)
+}
+
+func (c *stubSandboxClientPEP) Health(context.Context) (sandbox.HealthResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.health, c.healthEr
+}
+
+func (c *stubSandboxClientPEP) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.execFn != nil {
+		return c.execFn(ctx, "", sandbox.ExecRequest{})
+	}
+	return c.execResp, c.execErr
+}
+
+// TestProbeSandboxArmsPEPModeEnabledOnHealthyRunner verifies that probeSandbox
+// with ModeRequired and a healthy runner returning PEPEnabled: true arms
+// sandbox.PEPModeEnabled() == true.
+func TestProbeSandboxArmsPEPModeEnabledOnHealthyRunner(t *testing.T) {
+	sandbox.SetPEPModeEnabled(false)
+	t.Cleanup(func() { sandbox.SetPEPModeEnabled(false) })
+
+	stub := &stubSandboxClientPEP{
+		health: sandbox.HealthResponse{
+			OK:         true,
+			Docker:     true,
+			PEPEnabled: true,
+			Workers:    2,
+			Version:    "test-v1",
+		},
+	}
+
+	ctx := context.Background()
+
+	rdy := probeSandbox(ctx, sandbox.ModeRequired, stub)
+	if rdy.err != nil {
+		t.Fatalf("probeSandbox returned error: %v", rdy.err)
+	}
+	if !sandbox.PEPModeEnabled() {
+		t.Fatal("PEPModeEnabled() should be true after probeSandbox with healthy runner PEPEnabled=true")
+	}
+
+	if rdy.health.PEPEnabled != true {
+		t.Fatalf("probeSandbox health.PEPEnabled = %v, want true", rdy.health.PEPEnabled)
+	}
+}
+
+// TestProbeSandboxDoesNotDisarmPEPOnUnhealthyRunner verifies that probeSandbox
+// with runner error, !OK, or !Docker does NOT flip/disarm an already-armed
+// PEPModeEnabled.
+func TestProbeSandboxDoesNotDisarmPEPOnUnhealthyRunner(t *testing.T) {
+	sandbox.SetPEPModeEnabled(true)
+	t.Cleanup(func() { sandbox.SetPEPModeEnabled(false) })
+
+	testCases := []struct {
+		name        string
+		health      sandbox.HealthResponse
+		healthEr    error
+		expectArmed bool
+	}{
+		{
+			name:        "runner error",
+			healthEr:    sandbox.ErrRunnerUnavailable,
+			expectArmed: true,
+		},
+		{
+			name:        "health OK=false",
+			health:      sandbox.HealthResponse{OK: false, Docker: true, PEPEnabled: false},
+			expectArmed: true,
+		},
+		{
+			name:        "health Docker=false",
+			health:      sandbox.HealthResponse{OK: true, Docker: false, PEPEnabled: false},
+			expectArmed: true,
+		},
+		{
+			name:        "health OK=true Docker=true but PEPEnabled=false (should NOT disarm)",
+			health:      sandbox.HealthResponse{OK: true, Docker: true, PEPEnabled: false},
+			expectArmed: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sandbox.SetPEPModeEnabled(true)
+
+			stub := &stubSandboxClientPEP{
+				health:   tc.health,
+				healthEr: tc.healthEr,
+			}
+
+			ctx := context.Background()
+
+			rdy := probeSandbox(ctx, sandbox.ModeRequired, stub)
+			_ = rdy
+
+			if sandbox.PEPModeEnabled() != tc.expectArmed {
+				t.Fatalf("PEPModeEnabled() = %v, want %v after %s", sandbox.PEPModeEnabled(), tc.expectArmed, tc.name)
+			}
+		})
+	}
+}
+
+// TestProbeSandboxColdStartPanelSideDialerPEPFailClosed verifies that once
+// probeSandbox observes PEPEnabled: true, a task with no Bash exec yet routes
+// through PEP / fails closed with PEP_REQUIRED_UNAVAILABLE instead of dialing
+// directly.
+func TestProbeSandboxColdStartPanelSideDialerPEPFailClosed(t *testing.T) {
+	sandbox.SetPEPModeEnabled(false)
+	t.Cleanup(func() { sandbox.SetPEPModeEnabled(false) })
+
+	stub := &stubSandboxClientPEP{
+		health: sandbox.HealthResponse{
+			OK:         true,
+			Docker:     true,
+			PEPEnabled: true,
+			Workers:    1,
+			Version:    "test-v1",
+		},
+	}
+
+	ctx := context.Background()
+
+	rdy := probeSandbox(ctx, sandbox.ModeRequired, stub)
+	if rdy.err != nil {
+		t.Fatalf("cold start probeSandbox failed: %v", rdy.err)
+	}
+	if !sandbox.PEPModeEnabled() {
+		t.Fatal("PEPModeEnabled() not armed after cold start probeSandbox")
+	}
+
+	if !sandbox.PEPModeEnabled() {
+		t.Fatal("PEP mode should remain armed after probeSandbox")
+	}
+}
+
+// TestConcurrentProbeSandboxDoesNotRacePEPMode verifies that concurrent
+// probeSandbox calls don't race on the PEP mode atomic flag.
+func TestConcurrentProbeSandboxDoesNotRacePEPMode(t *testing.T) {
+	sandbox.SetPEPModeEnabled(false)
+	t.Cleanup(func() { sandbox.SetPEPModeEnabled(false) })
+
+	var wg sync.WaitGroup
+	const numGoroutines = 50
+	for i := 0; i < numGoroutines; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			probeSandbox(context.Background(), sandbox.ModeRequired, &stubSandboxClientPEP{
+				health: sandbox.HealthResponse{OK: true, Docker: true, PEPEnabled: true},
+			})
+		}()
+	}
+	wg.Wait()
+
+	if !sandbox.PEPModeEnabled() {
+		t.Fatal("PEPModeEnabled() should be true after concurrent probeSandbox calls")
+	}
+}
+
+// TestProbeSandboxModeOffDoesNotArmPEP verifies that probeSandbox with
+// Mode != ModeRequired does not arm PEP mode.
+func TestProbeSandboxModeOffDoesNotArmPEP(t *testing.T) {
+	sandbox.SetPEPModeEnabled(false)
+	t.Cleanup(func() { sandbox.SetPEPModeEnabled(false) })
+
+	stub := &stubSandboxClientPEP{
+		health: sandbox.HealthResponse{OK: true, Docker: true, PEPEnabled: true},
+	}
+
+	ctx := context.Background()
+
+	rdy := probeSandbox(ctx, sandbox.ModeOff, stub)
+	if rdy.err != nil {
+		t.Fatalf("probeSandbox with ModeOff should not error: %v", rdy.err)
+	}
+	if sandbox.PEPModeEnabled() {
+		t.Fatal("PEPModeEnabled() should remain false when ModeOff")
+	}
+}

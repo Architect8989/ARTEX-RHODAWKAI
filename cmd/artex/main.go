@@ -348,10 +348,13 @@ func run() int {
 		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
 		h, herr := sandboxClient.Health(hctx)
 		hcancel()
+		if herr == nil && h.OK && h.Docker {
+			sandbox.SetPEPModeEnabled(h.PEPEnabled)
+		}
 		if herr != nil || !h.OK || !h.Docker {
 			slog.Warn("[sandbox] ARTEX_SANDBOX=required: runner is currently unavailable; tasks will be refused until artex-runner is healthy", "runner_url", sandboxCfg.RunnerURL, "err", herr)
 		} else {
-			slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "workers", h.Workers, "version", h.Version)
+			slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "workers", h.Workers, "version", h.Version, "pep_enabled", h.PEPEnabled)
 		}
 	} else {
 		server.LogSandboxOffBanner()
