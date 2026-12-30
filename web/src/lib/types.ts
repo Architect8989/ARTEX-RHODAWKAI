@@ -1604,6 +1604,10 @@ export interface LLMProfile {
   session_recovery_mode?: "auto" | "off";
   prompt_cache_key_mode?: "auto" | "session" | "off";
 
+  // true = operator explicitly opts in to $0.00 rates for free-tier / local / unpriced models.
+  // When false (default), an unpriced profile triggers the USD budget breaker's conservative ceiling rates.
+  allow_zero_cost?: boolean;
+
   // This profile's retry overrides (connect / empty response / same-provider safety window). Empty / all zeros = follow the global policy.
   retry?: LLMRetryOverride;
 }

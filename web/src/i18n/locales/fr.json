@@ -3311,5 +3311,8 @@
   "{kind} suite failed — inspect the receipt": "Échec de la suite {kind} — inspectez le reçu",
   "{kind} suite passed": "Suite {kind} réussie",
   "{name} not enforced": "{name} non appliqué",
-  "↑↓ Select · Enter Insert · Esc Close": "↑↓ Choisir · Entrée Insérer · Échap Fermer"
+  "↑↓ Select · Enter Insert · Esc Close": "↑↓ Choisir · Entrée Insérer · Échap Fermer",
+  "Allow zero-cost / unpriced models": "Autoriser les modèles sans coût / sans prix",
+  "When enabled, this profile can use free-tier, NVIDIA NIM, or local models with $0 or unpriced rates without triggering the USD budget circuit breaker fallback rate. Off (default) applies conservative ceiling rates to unpriced profiles so the breaker trips instead of booking $0.00.": "Lorsqu'il est activé, ce profil peut utiliser des modèles gratuits, NVIDIA NIM ou locaux avec des tarifs de 0$ ou sans prix sans déclencher le taux de secours du disjoncteur de budget USD. Désactivé (par défaut) applique des taux plafond conservateurs aux profils sans prix pour que le disjoncteur se déclenche au lieu d'enregistrer 0,00$.",
+  "Zero-cost allowed": "Coût zéro autorisé"
 }

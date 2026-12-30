@@ -387,6 +387,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     effort: fromStore(profile?.reasoning_effort),
     priority: String(profile?.priority ?? 0),
     poolExclude: profile?.pool_exclude ?? false,
+    allowZeroCost: profile?.allow_zero_cost ?? false,
     streaming: profile?.streaming ?? true,
     maxTokens: String(profile?.max_tokens ?? 0),
     maxTokensField: fromStore(profile?.max_tokens_field),
@@ -451,6 +452,7 @@ function ProfileSheet({
     effort,
     priority,
     poolExclude,
+    allowZeroCost,
     streaming,
     maxTokens,
     maxTokensField,
@@ -712,6 +714,7 @@ function ProfileSheet({
       reasoning_effort: toStore(effort),
       priority: Number(priority) || 0,
       pool_exclude: poolExclude,
+      allow_zero_cost: allowZeroCost,
       streaming,
       max_tokens: Math.max(0, Number(maxTokens) || 0),
       // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
@@ -991,9 +994,21 @@ function ProfileSheet({
               </div>
             ))}
           </div>
-          <p className="-mt-2 text-muted-foreground text-xs">
-            {t("Optional. EUR per 1M tokens, used to compute the cost of this profile's token usage. 0 = not priced.")}
-          </p>
+          <div className="flex items-center justify-between gap-4 border-t pt-3">
+            <div className="grid gap-0.5">
+              <Label className="text-sm">{t("Allow zero-cost / unpriced models")}</Label>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "When enabled, this profile can use free-tier, NVIDIA NIM, or local models with $0 or unpriced rates without triggering the USD budget circuit breaker fallback rate. Off (default) applies conservative ceiling rates to unpriced profiles so the breaker trips instead of booking $0.00.",
+                )}
+              </p>
+            </div>
+            <Switch
+              checked={allowZeroCost}
+              onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { allowZeroCost: v } })}
+              aria-label={t("Allow zero-cost / unpriced models")}
+            />
+          </div>
 
           <div className="grid gap-3 rounded-lg border p-3">
             <div className="flex items-center justify-between gap-4">
@@ -1551,6 +1566,14 @@ export default function LLMPage() {
                         ) : (
                           <span>{t("Priority {priority}", { priority: p.priority ?? 0 })}</span>
                         ))}
+                      {p.allow_zero_cost && (
+                        <Badge
+                          variant="outline"
+                          className="border-emerald-500/50 text-emerald-600 dark:text-emerald-400"
+                        >
+                          {t("Zero-cost allowed")}
+                        </Badge>
+                      )}
                     </div>
 
                     <div className="mt-1 flex gap-2">

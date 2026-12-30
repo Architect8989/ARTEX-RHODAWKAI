@@ -3311,5 +3311,8 @@
   "{kind} suite failed — inspect the receipt": "{kind}套件失败——请查看回执",
   "{kind} suite passed": "{kind}套件通过",
   "{name} not enforced": "{name} 未强制执行",
-  "↑↓ Select · Enter Insert · Esc Close": "↑↓ 选择 · Enter 插入 · Esc 关闭"
+  "↑↓ Select · Enter Insert · Esc Close": "↑↓ 选择 · Enter 插入 · Esc 关闭",
+  "Allow zero-cost / unpriced models": "允许零成本 / 无定价模型",
+  "When enabled, this profile can use free-tier, NVIDIA NIM, or local models with $0 or unpriced rates without triggering the USD budget circuit breaker fallback rate. Off (default) applies conservative ceiling rates to unpriced profiles so the breaker trips instead of booking $0.00.": "启用后，此配置文件可使用免费层、NVIDIA NIM 或本地模型（$0 或无定价费率），而不会触发美元预算熔断器的回退费率。关闭（默认）会对无定价配置文件应用保守的上限费率，使熔断器触发而非记录 $0.00。",
+  "Zero-cost allowed": "允许零成本"
 }
