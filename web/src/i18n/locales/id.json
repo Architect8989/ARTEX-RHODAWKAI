@@ -3311,5 +3311,8 @@
   "{kind} suite failed — inspect the receipt": "Suite {kind} gagal — periksa buktinya",
   "{kind} suite passed": "Suite {kind} lulus",
   "{name} not enforced": "{name} tidak ditegakkan",
-  "↑↓ Select · Enter Insert · Esc Close": "↑↓ Pilih · Enter Sisipkan · Esc Tutup"
+  "↑↓ Select · Enter Insert · Esc Close": "↑↓ Pilih · Enter Sisipkan · Esc Tutup",
+  "Allow zero-cost / unpriced models": "Izinkan model biaya nol / tanpa harga",
+  "When enabled, this profile can use free-tier, NVIDIA NIM, or local models with $0 or unpriced rates without triggering the USD budget circuit breaker fallback rate. Off (default) applies conservative ceiling rates to unpriced profiles so the breaker trips instead of booking $0.00.": "Saat diaktifkan, profil ini dapat menggunakan model free-tier, NVIDIA NIM, atau lokal dengan tarif $0 atau tanpa harga tanpa memicu tarif fallback circuit breaker anggaran USD. Mati (default) menerapkan tarif batas konservatif ke profil tanpa harga sehingga breaker terpicu alih-alih mencatat $0,00.",
+  "Zero-cost allowed": "Biaya nol diizinkan"
 }

@@ -58,6 +58,8 @@ export type ProfileForm = {
   /** Pool order; higher = tried earlier. */
   priority: string;
   poolExclude: boolean;
+  // true = operator explicitly opts in to $0.00 rates for free-tier / local / unpriced models.
+  allowZeroCost: boolean;
   /** true = streaming (default); false = non-streaming. */
   streaming: boolean;
   /** Per-reply output cap; 0 = not sent. */

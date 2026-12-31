@@ -1615,6 +1615,9 @@ export const api = {
     custom_headers?: string; // static Bedrock gateway headers; values are write-only
     clear_custom_headers?: boolean;
     retry?: LLMRetryOverride; // this profile's retry override; all zeros = follow the global retry policy
+    // true = operator explicitly opts in to $0.00 rates for free-tier / local / unpriced models.
+    // When false (default), an unpriced profile triggers the USD budget breaker's conservative ceiling rates.
+    allow_zero_cost?: boolean;
   }) => post<ProfileReload & { id: number; request_timeout_seconds?: number }>("/llm/profiles", p),
   deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${id}`),
   activateLLMProfile: (id: string) => post<ProfileReload & { ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
