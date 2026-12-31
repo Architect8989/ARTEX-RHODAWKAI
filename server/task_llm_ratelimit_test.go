@@ -127,6 +127,10 @@ func TestRetryAfterFromError(t *testing.T) {
 		{"openai: status 429: Too Many Requests", 0, false},
 		{"openai: status 429: retry-after: 0", 0, false},
 		{"openai: status 429: retry-after: -3", 0, false},
+		// An int64-nanoseconds overflow guard: the clamp happens BEFORE the
+		// float→Duration conversion, so a huge value clamps to the cap with
+		// ok=true instead of wrapping to a negative duration.
+		{"openai: status 429: retry-after: 999999999999", rateLimitBackoffCap, true},
 	}
 	for _, tc := range cases {
 		got, ok := retryAfterFromError(errors.New(tc.message))
@@ -348,5 +352,108 @@ func TestChainHasHealthyFailoverTarget(t *testing.T) {
 	}
 	if s.chainHasHealthyFailoverTarget("7", 11) {
 		t.Fatal("without a pg the lookup fails closed toward the legacy behavior")
+	}
+}
+
+// Backoff guards: negative attempts yield 0 (nothing shift-able), and high
+// retry_stream_attempts (e.g. 30+) clamp to the cap instead of shift-
+// overflowing the int64 Duration into a negative sleep.
+func TestSameProviderRateLimitBackoffGuards(t *testing.T) {
+	t.Parallel()
+	if got := sameProviderRateLimitBackoff(-1); got != 0 {
+		t.Fatalf("backoff(-1) = %v, want 0", got)
+	}
+	if got := sameProviderRateLimitBackoff(-99); got != 0 {
+		t.Fatalf("backoff(-99) = %v, want 0", got)
+	}
+	for _, attempt := range []int{2, 3, 30, 40, 100} {
+		if got := sameProviderRateLimitBackoff(attempt); got != rateLimitBackoffCap {
+			t.Fatalf("backoff(%d) = %v, want the %v cap (never negative)", attempt, got, rateLimitBackoffCap)
+		}
+	}
+}
+
+// hooks.hasFailoverTarget must be evaluated exactly ONCE per failed attempt:
+// the retry condition and the failover branch share one verdict, so a 429
+// with a healthy target performs a single lookup (no duplicate DB hit) and
+// cannot skip retries yet then fail to fail over.
+func TestTaskLLMStream429SingleHasFailoverTargetCall(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	limited := errors.New(`openai: status 429: {"status":429,"title":"Too Many Requests"}`)
+	first := &scriptedLLMProvider{err: limited}
+	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "fallback"}}}
+	active := int64(11)
+	hookCalls := 0
+	hooks := taskLLMStreamHooks{
+		current: func(ctx context.Context) (taskLLMSelection, error) {
+			if active == 11 {
+				return taskLLMSelection{profileID: 11, provider: first}, nil
+			}
+			return taskLLMSelection{profileID: 22, provider: second}, nil
+		},
+		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+			active = 22
+			next := active
+			return db.TaskLLMTransition{PreviousProfileID: 11, NextProfileID: &next, Advanced: true}, nil
+		},
+		hasFailoverTarget: func(selection taskLLMSelection) bool {
+			hookCalls++
+			return selection.profileID == 11
+		},
+	}
+
+	events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Text != "fallback" {
+		t.Fatalf("unexpected fallback events: %+v", events)
+	}
+	if first.calls != 1 || second.calls != 1 {
+		t.Fatalf("calls first=%d second=%d, want one request per provider", first.calls, second.calls)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("hasFailoverTarget must be evaluated once per failed attempt, got %d calls", hookCalls)
+	}
+}
+
+// The non-streaming path shares the same once-per-attempt verdict.
+func TestTaskLLMComplete429SingleHasFailoverTargetCall(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	limited := errors.New(`openai: status 429: Too Many Requests`)
+	first := &scriptedLLMProvider{err: limited}
+	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "fallback"}}}
+	active := int64(11)
+	hookCalls := 0
+	hooks := taskLLMStreamHooks{
+		current: func(ctx context.Context) (taskLLMSelection, error) {
+			if active == 11 {
+				return taskLLMSelection{profileID: 11, provider: first}, nil
+			}
+			return taskLLMSelection{profileID: 22, provider: second}, nil
+		},
+		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+			active = 22
+			next := active
+			return db.TaskLLMTransition{PreviousProfileID: 11, NextProfileID: &next, Advanced: true}, nil
+		},
+		hasFailoverTarget: func(selection taskLLMSelection) bool {
+			hookCalls++
+			return selection.profileID == 11
+		},
+	}
+
+	msg, _, _, err := completeTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Text() != "fallback" {
+		t.Fatalf("unexpected fallback message: %q", msg.Text())
+	}
+	if first.calls != 1 || second.calls != 1 {
+		t.Fatalf("calls first=%d second=%d, want one request per provider", first.calls, second.calls)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("hasFailoverTarget must be evaluated once per failed attempt, got %d calls", hookCalls)
 	}
 }

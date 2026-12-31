@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"log"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -430,6 +431,12 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			sr      string
 			usage   llm.Usage
 			callErr error
+			// canFailover is resolved ONCE per failed attempt (see the retry
+			// condition below) and reused by the failover branch after the
+			// loop: calling hooks.hasFailoverTarget twice would hit the DB
+			// twice and could observe a chain edit between the two reads —
+			// skipping retries but then not failing over.
+			canFailover bool
 		)
 		// Same-provider safe-window retry: a non-streaming call either succeeds or
 		// fails as a whole — no partially delivered output — so any transient failure can be retried verbatim.
@@ -470,9 +477,12 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			// not worth a same-provider retry: every retry re-enters the closed
 			// rate window and burns another request against the limiter. Break
 			// out so the failover path below switches profiles immediately.
+			// canFailover is evaluated exactly once per failed attempt.
+			canFailover = callErr != nil && ctx.Err() == nil &&
+				isRateLimitedError(callErr) && hooks.hasFailoverTarget != nil && hooks.hasFailoverTarget(selection)
 			if callErr != nil && ctx.Err() == nil &&
 				attempt < retries && isRetryableStreamError(callErr) &&
-				!(isRateLimitedError(callErr) && hooks.hasFailoverTarget != nil && hooks.hasFailoverTarget(selection)) {
+				!canFailover {
 				backoff := retryBackoffFor(selection.retry, backoffOf, attempt, callErr)
 				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %v",
 					taskID, backoff, attempt+1, retries, callErr)
@@ -503,8 +513,8 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		// as the consecutive-streak escalation below, with a truthful
 		// rate-limit reason. A single-profile setup has no target and keeps
 		// the dedicated rate-limit backoff floor from the retry loop above.
-		if callErr != nil && ctx.Err() == nil && selection.profileID != 0 &&
-			isRateLimitedError(callErr) && hooks.hasFailoverTarget != nil && hooks.hasFailoverTarget(selection) {
+		// Reuses the canFailover verdict resolved once inside the attempt loop.
+		if callErr != nil && ctx.Err() == nil && selection.profileID != 0 && canFailover {
 			transition, markErr := hooks.exhaust(selection, fmt.Errorf("rate limited by provider (429); failing over to the next healthy profile: %w", callErr))
 			if markErr != nil {
 				return llm.Message{}, "", total, fmt.Errorf("mark profile exhausted after %w: %w", callErr, markErr)
@@ -575,6 +585,12 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			committed := false
 			var pending []llm.StreamEvent
 			var streamErr error
+			// canFailover is resolved ONCE per failed attempt inside the retry
+			// loop and reused by the failover branch below: calling
+			// hooks.hasFailoverTarget twice would hit the DB twice and could
+			// observe a chain edit between the two reads — skipping retries
+			// but then not failing over.
+			var canFailover bool
 			// The caller's llm.Accumulator sums usage across the whole logical call
 			// (every attempt and profile): message_start is added, message_delta is
 			// folded with MergeEcho. Folding one attempt's echo against the sum of
@@ -651,10 +667,15 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				// Mirror of the non-streaming loop: a generic 429 with another
 				// healthy profile ready in the chain skips the same-provider
 				// retries (each one re-enters the closed rate window) and
-				// falls through to the immediate failover below.
+				// falls through to the immediate failover below. canFailover
+				// is evaluated exactly once per failed attempt and reused by
+				// the failover branch after the loop — a second lookup could
+				// hit the DB twice and race a concurrent chain edit.
+				canFailover = streamErr != nil && !committed && ctx.Err() == nil &&
+					isRateLimitedError(streamErr) && hooks.hasFailoverTarget != nil && hooks.hasFailoverTarget(selection)
 				if streamErr != nil && !committed && ctx.Err() == nil &&
 					attempt < retries && isRetryableStreamError(streamErr) &&
-					!(isRateLimitedError(streamErr) && hooks.hasFailoverTarget != nil && hooks.hasFailoverTarget(selection)) {
+					!canFailover {
 					backoff := retryBackoffFor(selection.retry, backoffOf, attempt, streamErr)
 					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %v",
 						taskID, backoff, attempt+1, retries, streamErr)
@@ -702,8 +723,9 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			// same-provider retries against the closed rate window.
 			// Uncommitted streams only: once events reached the caller the
 			// error surfaces untouched so the worker never replays output.
-			if streamErr != nil && !committed && ctx.Err() == nil && selection.profileID != 0 &&
-				isRateLimitedError(streamErr) && hooks.hasFailoverTarget != nil && hooks.hasFailoverTarget(selection) {
+			// Reuses the canFailover verdict resolved once inside the attempt
+			// loop.
+			if streamErr != nil && !committed && ctx.Err() == nil && selection.profileID != 0 && canFailover {
 				transition, markErr := hooks.exhaust(selection, fmt.Errorf("rate limited by provider (429); failing over to the next healthy profile: %w", streamErr))
 				if markErr != nil {
 					yield(llm.StreamEvent{}, fmt.Errorf("mark profile exhausted after %v: %w", streamErr, markErr))
@@ -854,9 +876,18 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 // "openai: status 429: Too Many Requests" kept answering every fast retry with
 // another 429, so the 500ms/1s transient ladder only re-entered the closed
 // window and starved the task). The floor gives the window time to clear
-// while still bounding the wait. Variables so tests can zero/observe them.
+// while still bounding the wait. Negative attempts yield 0 and attempts ≥ 2
+// yield the cap directly: a high retry_stream_attempts (e.g. 30+) must not
+// shift-overflow the int64 Duration into a negative sleep. Variables so tests
+// can zero/observe them.
 var sameProviderRateLimitBackoff = func(attempt int) time.Duration {
-	return min(rateLimitBackoffFloor<<uint(attempt), rateLimitBackoffCap)
+	if attempt < 0 {
+		return 0
+	}
+	if attempt >= 2 {
+		return rateLimitBackoffCap
+	}
+	return rateLimitBackoffFloor << uint(attempt)
 }
 
 const (
@@ -888,7 +919,10 @@ func retryBackoffFor(retry agent.RetryConfig, ladder func(int) time.Duration, at
 // its error text (e.g. "retry-after: 12", "Retry-After: 5s", "retry_after 1
 // minute"), interpreted in whole seconds like the HTTP header when no unit is
 // given. Bounded to rateLimitBackoffCap so a hostile or fat-fingered provider
-// cannot park a worker; ok=false when none is present or usable.
+// cannot park a worker; ok=false when none is present or usable. The cap
+// clamp happens BEFORE the float→Duration conversion: converting a huge
+// value ("retry-after: 999999999999") as int64 nanoseconds would wrap around
+// to a negative duration and silently disable the wait.
 func retryAfterFromError(err error) (time.Duration, bool) {
 	if err == nil {
 		return 0, false
@@ -898,7 +932,7 @@ func retryAfterFromError(err error) (time.Duration, bool) {
 		return 0, false
 	}
 	value, parseErr := strconv.ParseFloat(m[1], 64)
-	if parseErr != nil || value <= 0 {
+	if parseErr != nil || value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, false
 	}
 	switch strings.ToLower(m[2]) {
@@ -908,9 +942,12 @@ func retryAfterFromError(err error) (time.Duration, bool) {
 		value *= 60
 	default: // "", "s", "sec", "secs", "second", "seconds"
 	}
+	if value >= rateLimitBackoffCap.Seconds() {
+		return rateLimitBackoffCap, true
+	}
 	d := time.Duration(value * float64(time.Second))
-	if d <= 0 || d > rateLimitBackoffCap {
-		return rateLimitBackoffCap, d > 0
+	if d <= 0 {
+		return 0, false
 	}
 	return d, true
 }

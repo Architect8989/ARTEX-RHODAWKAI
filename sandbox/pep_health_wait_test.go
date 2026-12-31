@@ -145,3 +145,38 @@ func TestPEPHealthWaitReturnsOnHealthy(t *testing.T) {
 		t.Fatalf("a healthy PEP must return nil, got %v", err)
 	}
 }
+
+// A caller deadline SHORTER than the wait cap (e.g. a 20s exec/HTTP budget)
+// must be reported as the parent deadline plus the real elapsed time — never
+// misreported as the full "not healthy after 1m30s" cap — and the last probe
+// evidence must ride along in that verdict too.
+func TestPEPHealthWaitParentDeadlineReportedNotCap(t *testing.T) {
+	defer func(v int64) { PEPTLSHealthTimeout = time.Duration(v) }(int64(PEPTLSHealthTimeout))
+	PEPTLSHealthTimeout = time.Minute // the cap is never reached in this test
+
+	script := &pepInspectScript{bodies: []string{
+		pepHealthState("running", "starting", "probe error: Plane 2 :53 refused"),
+	}}
+	b := newFakeDockerBackendWithConfig(t, DockerConfig{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		script.handler(w)
+	}))
+
+	parentCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	err := b.waitPEPHealthy(parentCtx, "artex-pep-7")
+	if err == nil {
+		t.Fatal("a parent deadline shorter than the cap must still fail closed")
+	}
+	if strings.Contains(err.Error(), "not healthy after") {
+		t.Fatalf("a 20s caller deadline must not be misreported as the 1m30s cap: %v", err)
+	}
+	if !strings.Contains(err.Error(), "interrupted") || !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Fatalf("the verdict must name the parent deadline: %v", err)
+	}
+	if !strings.Contains(err.Error(), "20.") {
+		t.Fatalf("the verdict must report the real elapsed time (~20s), got: %v", err)
+	}
+	if !strings.Contains(err.Error(), ":53 refused") {
+		t.Fatalf("the verdict must carry the last probe evidence: %v", err)
+	}
+}

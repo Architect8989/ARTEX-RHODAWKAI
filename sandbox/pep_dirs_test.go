@@ -413,21 +413,56 @@ func TestChmodPEPDirRejectsSymlink(t *testing.T) {
 	}
 }
 
-// A private dir (0700 wanted) that is already stricter (e.g. 0500) is
-// containment-conforming: chmodding it back up would only widen containment,
-// and on a 10003-owned dir without CAP_FOWNER it would EPERM. Skip it.
-func TestChmodPEPDirSkipsStricterPrivateDir(t *testing.T) {
+// A private dir (0700 wanted) that is stricter but MISSING owner bits (0500
+// or 0000) is NOT containment-conforming: the PEP user could never write
+// there, so silently accepting it would provision a PEP whose write probe
+// refuses to start anyway. The repair is attempted — a runner-owned dir is
+// widened to 0700, a 10003-owned dir fails closed with the uid diagnostic.
+func TestChmodPEPDirRepairsStricterPrivateDir(t *testing.T) {
+	for _, broken := range []os.FileMode{0o500, 0o000} {
+		dir := filepath.Join(t.TempDir(), "ca-priv")
+		setPEPDirMode(t, dir, broken)
+
+		log := &pepCallLog{}
+		// apply=true: the runner owns the fresh dir, so the repair lands.
+		swapPEPHooks(t, log, true)
+
+		if err := chmodPEPDir(dir, 0o700); err != nil {
+			t.Fatalf("mode %04o must be repaired, got: %v", broken, err)
+		}
+		if len(log.chmodCalls) != 1 {
+			t.Fatalf("mode %04o must take exactly one repair chmod, got %v", broken, log.chmodCalls)
+		}
+		fi, err := os.Stat(dir)
+		if err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("mode %04o must repair to 0700, got %v/%v", broken, err, fi.Mode().Perm())
+		}
+	}
+}
+
+// The same broken-but-stricter private dir on a foreign-owned (10003) path
+// cannot be repaired without CAP_FOWNER: fail closed with the uid diagnostic.
+func TestChmodPEPDirStricterPrivateDirFailsClosedOnForeignOwner(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ca-priv")
 	setPEPDirMode(t, dir, 0o500)
 
 	log := &pepCallLog{}
-	swapPEPHooks(t, log, false)
+	swapPEPHooks(t, log, false) // simulate the live EPERM on a 10003-owned dir
 
-	if err := chmodPEPDir(dir, 0o700); err != nil {
-		t.Fatalf("a stricter private dir must be left alone: %v", err)
+	err := chmodPEPDir(dir, 0o700)
+	if err == nil {
+		t.Fatal("a 0500 ca-priv the runner cannot repair must fail closed")
 	}
-	if len(log.chmodCalls) != 0 {
-		t.Fatalf("os.Chmod must not widen a conforming private dir, got calls on %v", log.chmodCalls)
+	if !errors.Is(err, pepHookError) {
+		t.Fatalf("the underlying chmod error must be preserved, got: %v", err)
+	}
+	if len(log.chmodCalls) != 1 {
+		t.Fatalf("exactly one repair attempt, got %v", log.chmodCalls)
+	}
+	for _, want := range []string{"chmod pep dir", "0500", "0700", "uid"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("diagnostic must contain %q, got: %v", want, err)
+		}
 	}
 }
 
@@ -484,5 +519,64 @@ func TestEnsurePEPStateDirsFailsClosedOnSymlink(t *testing.T) {
 		if filepath.Base(path) == "audit" {
 			t.Fatalf("nothing may be chowned through the symlinked audit dir, got %v", log.chownCalls)
 		}
+	}
+}
+
+// ensurePEPStateDirs passes audit 0755 (the artex API server reads the ledger
+// through its read-only egress-audit mount, so audit can NOT be unified to
+// 0700). A pre-existing audit dir left at 0700 and owned by the PEP user —
+// containment-safe but wider-mode-incompatible — cannot be repaired by the
+// runner (no CAP_FOWNER): provisioning fails closed with the chmod pep dir
+// diagnostic naming both modes and the owner uid, instead of silently
+// accepting a mode the audit-verify path cannot traverse.
+func TestEnsurePEPStateDirsAuditDriftFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	// Pre-create the first two dirs with their exact modes so the drifted
+	// audit dir is the first failure regardless of the test umask.
+	setPEPDirMode(t, filepath.Join(root, "ca-priv"), 0o700)
+	setPEPDirMode(t, filepath.Join(root, "ca-pub"), 0o755)
+	// The live-target shape: audit at 0700 owned by 10003:10003 (simulated by
+	// the EPERM hook — a foreign-owned dir under a cap_drop: ALL runner).
+	setPEPDirMode(t, filepath.Join(root, "audit"), 0o700)
+
+	log := &pepCallLog{}
+	swapPEPHooks(t, log, false)
+
+	err := ensurePEPStateDirs(root)
+	if err == nil {
+		t.Fatal("a 0700 audit dir that cannot be widened to 0755 must fail closed")
+	}
+	if !errors.Is(err, pepHookError) {
+		t.Fatalf("the underlying chmod error must be preserved, got: %v", err)
+	}
+	for _, want := range []string{"chmod pep dir", "audit", "0700", "0755", "uid"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("diagnostic must contain %q, got: %v", want, err)
+		}
+	}
+	if len(log.chmodCalls) != 1 || filepath.Base(log.chmodCalls[0]) != "audit" {
+		t.Fatalf("exactly one repair attempt on audit, got %v", log.chmodCalls)
+	}
+}
+
+// The conforming audit shape (0755) never trips the diagnostic: setup on
+// already-correct dirs stays a clean no-op under the EPERM hook.
+func TestEnsurePEPStateDirsConformingAuditPasses(t *testing.T) {
+	root := t.TempDir()
+	for _, want := range []struct {
+		name string
+		mode os.FileMode
+	}{{"ca-priv", 0o700}, {"ca-pub", 0o755}, {"audit", 0o755}} {
+		setPEPDirMode(t, filepath.Join(root, want.name), want.mode)
+	}
+
+	log := &pepCallLog{}
+	swapPEPHooks(t, log, false)
+
+	if err := ensurePEPStateDirs(root); err != nil {
+		t.Fatalf("conforming PEP state dirs must be an idempotent no-op: %v", err)
+	}
+	if len(log.chmodCalls) != 0 {
+		t.Fatalf("no chmod may run on conforming dirs, got %v", log.chmodCalls)
 	}
 }
