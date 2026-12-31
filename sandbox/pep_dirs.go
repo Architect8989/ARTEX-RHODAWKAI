@@ -41,20 +41,56 @@ var (
 )
 
 // chmodPEPDir sets mode on one PEP state dir unless the directory already has
-// exactly that permission set.
+// containment-conforming permissions.
 //
-// A directory whose perms already match never touches os.Chmod — that is what
-// makes repeated/resumed PEP directory setup idempotent under a runner that
-// cannot chmod 10003-owned paths. A genuinely wrong mode still attempts the
-// chmod: on initial creation the runner owns the fresh directory, so it
-// succeeds, and a real mismatch (e.g. ca-priv wider than 0700) on a
-// PEP-owned directory fails loudly — containment modes are never silently
-// ignored.
+// The three paths, in order:
+//
+//   - a symlinked entry is refused outright (fail closed). os.MkdirAll happily
+//     traverses a symlink-to-dir, so this Lstat gate is the only thing keeping
+//     the PEP state (the private CA key, the hash-chained audit ledger) inside
+//     the runner-local _pep tree instead of silently following a planted link;
+//   - a directory whose permission bits already conform never touches
+//     os.Chmod. Conforming means exactly the required mode — or, for a private
+//     dir (no group/world bits wanted, i.e. ca-priv's 0700), any STRICT
+//     SUBSET of it: chmodding a stricter 10003-owned dir back up would only
+//     widen containment, and without CAP_FOWNER it would EPERM. That is what
+//     makes repeated/resumed PEP directory setup idempotent under a runner
+//     that cannot chmod paths owned by another uid;
+//   - a genuinely wrong mode still attempts the chmod: on initial creation the
+//     runner owns the fresh directory, so it succeeds, and a real mismatch
+//     (e.g. ca-priv wider than 0700) on a PEP-owned directory fails loudly —
+//     containment modes are never silently ignored. The failure names the
+//     current mode, the wanted mode, and the directory's owner uid so an
+//     operator can tell a uid/permission mismatch (the dir belongs to the PEP
+//     user but carries non-conforming perms, and the capability-dropped
+//     runner cannot repair it) from a runner-side provisioning bug at a
+//     glance instead of a bare "operation not permitted".
 func chmodPEPDir(dir string, mode os.FileMode) error {
-	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm() == mode {
+	if lfi, lerr := os.Lstat(dir); lerr == nil && lfi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("chmod pep dir %s: refusing symlinked PEP state dir (fail closed: containment state must stay inside _pep)", dir)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		// Gone between MkdirAll and here (concurrent teardown of the same
+		// task): the chmod re-asserts the mode and surfaces ENOENT fail-closed.
+		return pepChmod(dir, mode)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("chmod pep dir %s: not a directory (fail closed)", dir)
+	}
+	perms := fi.Mode().Perm()
+	if perms == mode || (mode&0o077 == 0 && perms&^mode == 0) {
 		return nil
 	}
-	return pepChmod(dir, mode)
+	if err := pepChmod(dir, mode); err != nil {
+		if uid, _, ok := pepFileOwner(fi); ok {
+			return fmt.Errorf(
+				"chmod pep dir %s: dir mode %04o, want %04o, owner uid %d (PEP user %d, runner uid %d): %w — uid/permission mismatch on a non-conforming dir; the runner holds no CAP_FOWNER and fails closed rather than leaving containment to a best-effort chmod",
+				dir, perms, mode, uid, PEPUID, os.Getuid(), err)
+		}
+		return fmt.Errorf("chmod pep dir %s: %w", dir, err)
+	}
+	return nil
 }
 
 // pepDirOwnedByPEP reports whether path is owned by the PEP user (10003).

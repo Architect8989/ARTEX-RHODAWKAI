@@ -381,3 +381,108 @@ func TestRepairPEPDirRealDirChownsForeignFiles(t *testing.T) {
 		t.Fatalf("the test-user-owned ledger file is a stray and must be chowned once, got %v", log.chownCalls)
 	}
 }
+
+// ---- Hardening: symlink rejection, stricter-private skip, uid diagnostics ----
+
+// A symlinked PEP state dir is refused outright. os.MkdirAll happily
+// traverses a symlink-to-dir, so the Lstat gate is the only thing keeping the
+// private CA key and the hash-chained audit ledger inside _pep instead of
+// silently following a planted link. Even a symlink whose target already
+// carries the exact required mode must fail closed.
+func TestChmodPEPDirRejectsSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "outside")
+	setPEPDirMode(t, target, 0o700)
+	dir := filepath.Join(root, "ca-priv")
+	if err := os.Symlink(target, dir); err != nil {
+		t.Fatal(err)
+	}
+
+	log := &pepCallLog{}
+	swapPEPHooks(t, log, false)
+
+	err := chmodPEPDir(dir, 0o700)
+	if err == nil {
+		t.Fatal("a symlinked PEP state dir must fail closed even when the target already has the required mode")
+	}
+	if !strings.Contains(err.Error(), "chmod pep dir") || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("error must keep the chmod pep dir wording and name the symlink, got: %v", err)
+	}
+	if len(log.chmodCalls) != 0 {
+		t.Fatalf("no chmod may be attempted through the link, got %v", log.chmodCalls)
+	}
+}
+
+// A private dir (0700 wanted) that is already stricter (e.g. 0500) is
+// containment-conforming: chmodding it back up would only widen containment,
+// and on a 10003-owned dir without CAP_FOWNER it would EPERM. Skip it.
+func TestChmodPEPDirSkipsStricterPrivateDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ca-priv")
+	setPEPDirMode(t, dir, 0o500)
+
+	log := &pepCallLog{}
+	swapPEPHooks(t, log, false)
+
+	if err := chmodPEPDir(dir, 0o700); err != nil {
+		t.Fatalf("a stricter private dir must be left alone: %v", err)
+	}
+	if len(log.chmodCalls) != 0 {
+		t.Fatalf("os.Chmod must not widen a conforming private dir, got calls on %v", log.chmodCalls)
+	}
+}
+
+// The widened EPERM failure keeps the operator-facing wording and names the
+// actual mode, the wanted mode, and the owner uid, so a uid/permission
+// mismatch on a non-conforming 10003-owned dir is diagnosable from the log
+// alone instead of a bare "operation not permitted".
+func TestChmodPEPDirEPERMDiagnosticNamesModeAndOwner(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ca-priv")
+	setPEPDirMode(t, dir, 0o777) // containment breach: group/world bits set
+
+	log := &pepCallLog{}
+	swapPEPHooks(t, log, false)
+
+	err := chmodPEPDir(dir, 0o700)
+	if err == nil {
+		t.Fatal("a 0777 ca-priv must fail closed")
+	}
+	if !errors.Is(err, pepHookError) {
+		t.Fatalf("the underlying chmod error must be preserved, got: %v", err)
+	}
+	for _, want := range []string{"chmod pep dir", "ca-priv", "0777", "0700", "uid"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("diagnostic must contain %q, got: %v", want, err)
+		}
+	}
+	if len(log.chmodCalls) != 1 {
+		t.Fatalf("the repair must be attempted exactly once, got %v", log.chmodCalls)
+	}
+}
+
+// The full provisioning path refuses a symlinked state dir and stops before
+// chowning anything into it.
+func TestEnsurePEPStateDirsFailsClosedOnSymlink(t *testing.T) {
+	root := t.TempDir()
+	// Pre-create the first two dirs with their exact modes so the audit
+	// symlink is the first failure regardless of the test umask.
+	setPEPDirMode(t, filepath.Join(root, "ca-priv"), 0o700)
+	setPEPDirMode(t, filepath.Join(root, "ca-pub"), 0o755)
+	target := filepath.Join(root, "target")
+	setPEPDirMode(t, target, 0o755)
+	if err := os.Symlink(target, filepath.Join(root, "audit")); err != nil {
+		t.Fatal(err)
+	}
+
+	log := &pepCallLog{}
+	swapPEPHooks(t, log, false)
+
+	err := ensurePEPStateDirs(root)
+	if err == nil || !strings.Contains(err.Error(), "chmod pep dir") || !strings.Contains(err.Error(), "audit") {
+		t.Fatalf("symlinked state dir must fail closed on provisioning, got: %v", err)
+	}
+	for _, path := range log.chownCalls {
+		if filepath.Base(path) == "audit" {
+			t.Fatalf("nothing may be chowned through the symlinked audit dir, got %v", log.chownCalls)
+		}
+	}
+}

@@ -54,12 +54,15 @@ func accumulateStreamForTest(ctx context.Context, stream func(context.Context, l
 	return acc.Message(), acc.StopReason, acc.Usage, nil
 }
 
-// withZeroRetryBackoff sets the same-provider retry backoff to zero for the
-// duration of a (serial) test and returns a restore func for defer.
+// withZeroRetryBackoff sets the same-provider retry backoffs — the transient
+// ladder AND the dedicated 429 rate-limit floor — to zero for the duration of
+// a (serial) test and returns a restore func for defer.
 func withZeroRetryBackoff() func() {
 	prev := sameProviderRetryBackoff
+	prevRateLimit := sameProviderRateLimitBackoff
 	sameProviderRetryBackoff = func(int) time.Duration { return 0 }
-	return func() { sameProviderRetryBackoff = prev }
+	sameProviderRateLimitBackoff = func(int) time.Duration { return 0 }
+	return func() { sameProviderRetryBackoff, sameProviderRateLimitBackoff = prev, prevRateLimit }
 }
 
 // flakyThenOKProvider fails its first failCount stream attempts pre-commit
