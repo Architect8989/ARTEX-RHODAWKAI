@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -104,6 +105,37 @@ func TestReadForms(t *testing.T) {
 }
 
 // An error is a fixed text, and what was read before it stays.
+
+// escapeErrWant returns the "near byte" offset of a bad string escape in a
+// JSON document. Go up to 1.26 names the character behind the escape (byte 5
+// here); Go 1.27's scanner names the backslash itself (byte 4).
+func escapeErrWant() string {
+	if goAtLeast(1, 27) {
+		return "it is not valid JSON near byte 4"
+	}
+	return "it is not valid JSON near byte 5"
+}
+
+// goAtLeast reports whether the toolchain's Go version is major.minor or newer.
+func goAtLeast(major, minor int) bool {
+	v := strings.TrimPrefix(runtime.Version(), "go")
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min := 0
+	if i := strings.IndexAny(parts[1], "rc."); i >= 0 {
+		min, _ = strconv.Atoi(parts[1][:i])
+	} else {
+		min, _ = strconv.Atoi(parts[1])
+	}
+	if err1 != nil {
+		return false
+	}
+	return maj > major || (maj == major && min >= minor)
+}
+
 func TestReadErrors(t *testing.T) {
 	small := Limits{RecordBytes: 1 << 20, FileBytes: 3 << 20, YAMLBytes: 2 << 20, YAMLValues: 1000}
 	long := strings.Repeat("x", 1<<20)
@@ -124,7 +156,7 @@ func TestReadErrors(t *testing.T) {
 		"wrong bracket":    {`{"Roles":[{"Name":"a"}}`, "it is not valid JSON near byte 22", "a"},
 		"no comma":         {`{"Roles":[{"Name":"a"} {"Name":"` + marker + `"}]}`, "it is not valid JSON near byte 23", "a"},
 		"key no string":    {`{1:2}`, "it is not valid JSON near byte 1", ""},
-		"bad escape":       {`{"a":"\q` + marker + `"}`, "it is not valid JSON near byte 5", ""},
+		"bad escape":       {`{"a":"\q` + marker + `"}`, escapeErrWant(), ""},
 		"cut":              {`{"Roles":[{"Name":"a"},{"Name":"` + marker, "it ends early", "a"},
 		"cut in a value":   {`{"items":{"a":`, "it ends early", ""},
 		"credentials":      {coreUser + `{"users":["` + marker + `"]}`, "it holds credentials: export the objects instead", "u"},

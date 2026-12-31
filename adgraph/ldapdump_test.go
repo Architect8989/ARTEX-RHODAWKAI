@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -779,10 +780,21 @@ func (c ldapEnded) Err() error {
 }
 
 // An attribute can be there a million times, and each part takes a decoder.
+// failOnRead fails the test's flow if the decoder reads from it.
+type failOnRead struct{}
+
+func (failOnRead) Read([]byte) (int, error) {
+	return 0, errors.New("the reader was used before the context was asked")
+}
+
 func TestLDAPDumpPartsEndWithTheContext(t *testing.T) {
 	asked := 0
 	c := NewCollector(Limits{})
-	d := &ldapDump{c: c, j: newJSONReader(&input{ctx: ldapEnded{context.Background(), &asked}, lim: c.lim}, nil)}
+	// Go 1.27's encoding/json (jsontext) validates its reader at construction,
+	// so the nil this test used to pass is not an option anymore. A reader that
+	// fails loudly keeps the test's intent: the context end must be consulted
+	// before the decoder touches the input at all.
+	d := &ldapDump{c: c, j: newJSONReader(&input{ctx: ldapEnded{context.Background(), &asked}, lim: c.lim}, failOnRead{})}
 	e := &ldapEntry{ldapDump: d, attributes: map[string][]json.RawMessage{}}
 	for range 1000 {
 		e.attributes["member"] = append(e.attributes["member"], json.RawMessage(`["CN=a"]`))

@@ -91,10 +91,26 @@ func (j *jsonReader) fault(err error) error {
 		return fixed
 	case j.in.ctx.Err() != nil:
 		return j.in.ctx.Err()
+	// A document that stops in the middle of a value. Go up to 1.26 signals
+	// that with EOF / ErrUnexpectedEOF; Go 1.27's decoder switched to
+	// More()=true plus a SyntaxError ("unexpected end of JSON input") for the
+	// same input, so the scanner's end-of-input error counts as truncation
+	// here on every toolchain.
 	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		return inputError("it ends early")
+	case isEndOfInputSyntaxError(err):
 		return inputError("it ends early")
 	}
 	return faultf("it is not valid JSON near byte %d", j.dec.InputOffset())
+}
+
+// isEndOfInputSyntaxError reports whether err is the encoding/json scanner's
+// end-of-input error: a document that stops in the middle of a value. The
+// message has been stable across Go releases, and no complete-value syntax
+// error produces it.
+func isEndOfInputSyntaxError(err error) bool {
+	var syn *json.SyntaxError
+	return errors.As(err, &syn) && syn.Error() == "unexpected end of JSON input"
 }
 
 // record returns the next value as the export has it.
