@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"iter"
 	"log"
+	"math"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,6 +189,14 @@ type taskLLMStreamHooks struct {
 	// is not already the failover Pool (the chain, a bound agent, the global
 	// profile). Optional: test literals leave it nil and the call sites skip it.
 	recordHealth func(ctx context.Context, profileID int64, stream, committed bool, err error)
+	// hasFailoverTarget reports whether the selection's task chain holds
+	// another candidate the call could fail over to (a ready, breaker-healthy
+	// entry besides the active head). Optional: nil means unknown, which fails
+	// toward the legacy behavior — same-provider retries are attempted and
+	// chain state is never advanced on a plain rate limit. The production
+	// streamHooks wires a real lookup so a generic 429 can fail over
+	// immediately instead of burning the retry budget against the limiter.
+	hasFailoverTarget func(taskLLMSelection) bool
 }
 
 // healthIDFor returns the profile whose breaker state a call on this provider
@@ -355,7 +365,40 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 		transition: func(selection taskLLMSelection, transition db.TaskLLMTransition, cause error) {
 			r.s.emitTaskLLMTransition(selection.task, transition, cause)
 		},
+		hasFailoverTarget: func(selection taskLLMSelection) bool {
+			return r.s.chainHasHealthyFailoverTarget(r.taskID, selection.profileID)
+		},
 	}
+}
+
+// chainHasHealthyFailoverTarget reports whether the task's LLM profile chain
+// holds another candidate the current call could fail over to: a chain entry
+// besides the active profile that is still ready (not quota-exhausted) and
+// outside its breaker cooling-off window. Binding/global selections (no
+// explicit chain) never have one. Best-effort and read-only: a lookup error
+// reports false, which keeps the legacy same-provider retry behavior.
+func (s *Server) chainHasHealthyFailoverTarget(taskID string, activeProfileID int64) bool {
+	if activeProfileID == 0 || s == nil || s.m == nil || s.m.pg == nil {
+		return false
+	}
+	taskNum, err := parseTaskID(taskID)
+	if err != nil {
+		return false
+	}
+	pt, err := s.m.pg.GetTask(taskNum)
+	if err != nil || pt == nil {
+		return false
+	}
+	for _, id := range pt.ReadyLLMProfileIDs {
+		if id == activeProfileID {
+			continue
+		}
+		if s.llmHealth != nil && s.llmHealth.IsOpen(id) {
+			continue // breaker cooling-off: not a healthy target
+		}
+		return true
+	}
+	return false
 }
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
@@ -388,6 +431,12 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			sr      string
 			usage   llm.Usage
 			callErr error
+			// canFailover is resolved ONCE per failed attempt (see the retry
+			// condition below) and reused by the failover branch after the
+			// loop: calling hooks.hasFailoverTarget twice would hit the DB
+			// twice and could observe a chain edit between the two reads —
+			// skipping retries but then not failing over.
+			canFailover bool
 		)
 		// Same-provider safe-window retry: a non-streaming call either succeeds or
 		// fails as a whole — no partially delivered output — so any transient failure can be retried verbatim.
@@ -424,9 +473,17 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 				// not count against the profile's circuit breaker health.
 				hooks.recordHealth(ctx, selection.healthProfileID, false, false, callErr)
 			}
+			// A generic 429 with another healthy profile ready in the chain is
+			// not worth a same-provider retry: every retry re-enters the closed
+			// rate window and burns another request against the limiter. Break
+			// out so the failover path below switches profiles immediately.
+			// canFailover is evaluated exactly once per failed attempt.
+			canFailover = callErr != nil && ctx.Err() == nil &&
+				isRateLimitedError(callErr) && hooks.hasFailoverTarget != nil && hooks.hasFailoverTarget(selection)
 			if callErr != nil && ctx.Err() == nil &&
-				attempt < retries && isRetryableStreamError(callErr) {
-				backoff := backoffOf(attempt)
+				attempt < retries && isRetryableStreamError(callErr) &&
+				!canFailover {
+				backoff := retryBackoffFor(selection.retry, backoffOf, attempt, callErr)
 				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %v",
 					taskID, backoff, attempt+1, retries, callErr)
 				if sleepCtx(ctx, backoff) {
@@ -449,6 +506,29 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		}
 		if selection.escalation.fallBack(ctx, callErr) {
 			continue // replay the same logical request on the normal profile
+		}
+		// Rate-limit failover (P0): a generic 429 closes a provider-side rate
+		// window; with a ready, breaker-healthy chain candidate available the
+		// chain head moves to the next profile right away — same advance path
+		// as the consecutive-streak escalation below, with a truthful
+		// rate-limit reason. A single-profile setup has no target and keeps
+		// the dedicated rate-limit backoff floor from the retry loop above.
+		// Reuses the canFailover verdict resolved once inside the attempt loop.
+		if callErr != nil && ctx.Err() == nil && selection.profileID != 0 && canFailover {
+			transition, markErr := hooks.exhaust(selection, fmt.Errorf("rate limited by provider (429); failing over to the next healthy profile: %w", callErr))
+			if markErr != nil {
+				return llm.Message{}, "", total, fmt.Errorf("mark profile exhausted after %w: %w", callErr, markErr)
+			}
+			if transition.Advanced && !transition.Stale && hooks.transition != nil {
+				hooks.transition(selection, transition, callErr)
+			}
+			if !transition.Stale && transition.NextProfileID == nil {
+				return llm.Message{}, "", total, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: callErr}
+			}
+			if ctx.Err() != nil {
+				return llm.Message{}, "", total, callErr
+			}
+			continue // no output was delivered — replay on the next profile
 		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
@@ -505,6 +585,12 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			committed := false
 			var pending []llm.StreamEvent
 			var streamErr error
+			// canFailover is resolved ONCE per failed attempt inside the retry
+			// loop and reused by the failover branch below: calling
+			// hooks.hasFailoverTarget twice would hit the DB twice and could
+			// observe a chain edit between the two reads — skipping retries
+			// but then not failing over.
+			var canFailover bool
 			// The caller's llm.Accumulator sums usage across the whole logical call
 			// (every attempt and profile): message_start is added, message_delta is
 			// folded with MergeEcho. Folding one attempt's echo against the sum of
@@ -578,9 +664,19 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					}
 					pending = nil
 				}
+				// Mirror of the non-streaming loop: a generic 429 with another
+				// healthy profile ready in the chain skips the same-provider
+				// retries (each one re-enters the closed rate window) and
+				// falls through to the immediate failover below. canFailover
+				// is evaluated exactly once per failed attempt and reused by
+				// the failover branch after the loop — a second lookup could
+				// hit the DB twice and race a concurrent chain edit.
+				canFailover = streamErr != nil && !committed && ctx.Err() == nil &&
+					isRateLimitedError(streamErr) && hooks.hasFailoverTarget != nil && hooks.hasFailoverTarget(selection)
 				if streamErr != nil && !committed && ctx.Err() == nil &&
-					attempt < retries && isRetryableStreamError(streamErr) {
-					backoff := backoffOf(attempt)
+					attempt < retries && isRetryableStreamError(streamErr) &&
+					!canFailover {
+					backoff := retryBackoffFor(selection.retry, backoffOf, attempt, streamErr)
 					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %v",
 						taskID, backoff, attempt+1, retries, streamErr)
 					if sleepCtx(ctx, backoff) {
@@ -620,6 +716,33 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				}
 				yield(llm.StreamEvent{}, streamErr)
 				return
+			}
+			// Rate-limit failover (P0): mirror of completeTaskLLM — a generic
+			// 429 with a healthy chain candidate available hands the chain
+			// head to the next profile immediately instead of burning
+			// same-provider retries against the closed rate window.
+			// Uncommitted streams only: once events reached the caller the
+			// error surfaces untouched so the worker never replays output.
+			// Reuses the canFailover verdict resolved once inside the attempt
+			// loop.
+			if streamErr != nil && !committed && ctx.Err() == nil && selection.profileID != 0 && canFailover {
+				transition, markErr := hooks.exhaust(selection, fmt.Errorf("rate limited by provider (429); failing over to the next healthy profile: %w", streamErr))
+				if markErr != nil {
+					yield(llm.StreamEvent{}, fmt.Errorf("mark profile exhausted after %v: %w", streamErr, markErr))
+					return
+				}
+				if transition.Advanced && !transition.Stale && hooks.transition != nil {
+					hooks.transition(selection, transition, streamErr)
+				}
+				if !transition.Stale && transition.NextProfileID == nil {
+					yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: streamErr})
+					return
+				}
+				if ctx.Err() != nil {
+					yield(llm.StreamEvent{}, streamErr)
+					return
+				}
+				continue // nothing delivered — safe to replay on the next profile
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive
 			// streak (#99), mirroring completeTaskLLM. Escalation only applies to
@@ -745,6 +868,111 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 		backoff = func(int) time.Duration { return d }
 	}
 	return retries, backoff
+}
+
+// The [default] same-provider backoff for a generic provider rate limit (429)
+// when the profile configured no retry interval: 15s then 30s, capped at 60s.
+// A 429 closes a provider-side rate window (NVIDIA NIM's
+// "openai: status 429: Too Many Requests" kept answering every fast retry with
+// another 429, so the 500ms/1s transient ladder only re-entered the closed
+// window and starved the task). The floor gives the window time to clear
+// while still bounding the wait. Negative attempts yield 0 and attempts ≥ 2
+// yield the cap directly: a high retry_stream_attempts (e.g. 30+) must not
+// shift-overflow the int64 Duration into a negative sleep. Variables so tests
+// can zero/observe them.
+var sameProviderRateLimitBackoff = func(attempt int) time.Duration {
+	if attempt < 0 {
+		return 0
+	}
+	if attempt >= 2 {
+		return rateLimitBackoffCap
+	}
+	return rateLimitBackoffFloor << uint(attempt)
+}
+
+const (
+	rateLimitBackoffFloor = 15 * time.Second
+	rateLimitBackoffCap   = 60 * time.Second
+)
+
+// retryBackoffFor picks the backoff for one same-provider retry attempt of a
+// failed (not yet committed) call:
+//
+//   - a Retry-After the provider surfaced in its error wins outright, bounded
+//     to rateLimitBackoffCap — the provider knows its own window;
+//   - a generic rate limit (429) under a profile with no configured interval
+//     (retry_stream_interval_ms = 0, the default for new profiles) uses the
+//     dedicated rate-limit floor instead of the fast transient ladder;
+//   - everything else — transport resets, 5xx blips, overloaded_error — keeps
+//     the configured/default ladder byte-for-byte.
+func retryBackoffFor(retry agent.RetryConfig, ladder func(int) time.Duration, attempt int, err error) time.Duration {
+	if after, ok := retryAfterFromError(err); ok {
+		return after
+	}
+	if isRateLimitedError(err) && retry.StreamInterval <= 0 {
+		return sameProviderRateLimitBackoff(attempt)
+	}
+	return ladder(attempt)
+}
+
+// retryAfterFromError extracts a Retry-After duration a provider surfaced in
+// its error text (e.g. "retry-after: 12", "Retry-After: 5s", "retry_after 1
+// minute"), interpreted in whole seconds like the HTTP header when no unit is
+// given. Bounded to rateLimitBackoffCap so a hostile or fat-fingered provider
+// cannot park a worker; ok=false when none is present or usable. The cap
+// clamp happens BEFORE the float→Duration conversion: converting a huge
+// value ("retry-after: 999999999999") as int64 nanoseconds would wrap around
+// to a negative duration and silently disable the wait.
+func retryAfterFromError(err error) (time.Duration, bool) {
+	if err == nil {
+		return 0, false
+	}
+	m := retryAfterRe.FindStringSubmatch(err.Error())
+	if m == nil {
+		return 0, false
+	}
+	value, parseErr := strconv.ParseFloat(m[1], 64)
+	if parseErr != nil || value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+	switch strings.ToLower(m[2]) {
+	case "ms":
+		value /= 1000
+	case "m", "min", "mins", "minute", "minutes":
+		value *= 60
+	default: // "", "s", "sec", "secs", "second", "seconds"
+	}
+	if value >= rateLimitBackoffCap.Seconds() {
+		return rateLimitBackoffCap, true
+	}
+	d := time.Duration(value * float64(time.Second))
+	if d <= 0 {
+		return 0, false
+	}
+	return d, true
+}
+
+var retryAfterRe = regexp.MustCompile(`(?i)\bretry[-_ ]after\b[: ]*([0-9]+(?:\.[0-9]+)?)\s*(ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes)?\b`)
+
+// isRateLimitedError reports whether err is a GENERIC provider rate limit —
+// an HTTP 429 / "Too Many Requests" / "rate_limit_exceeded" — as opposed to
+// the strictly-classified quota/credit exhaustion (a quota-shaped 429 stays
+// non-retryable and rotates providers via the quota path) and as opposed to
+// transient transport/5xx blips, which keep the fast retry ladder.
+func isRateLimitedError(err error) bool {
+	if err == nil || isQuotaExhaustedError(err) {
+		return false
+	}
+	if llmpolicy.HTTPStatus(err.Error()) == 429 {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "too many requests") ||
+		strings.Contains(s, "rate_limit_exceeded") ||
+		strings.Contains(s, "rate limit exceeded") ||
+		strings.Contains(s, "ratelimit exceeded") ||
+		strings.Contains(s, "requests per minute") ||
+		strings.Contains(s, "tokens per minute")
 }
 
 // isRetryableStreamError decides whether a "pre-commit stream failure" is worth replaying on the same provider.
@@ -1023,6 +1251,8 @@ func (s *Server) emitTaskLLMTransition(t *Task, transition db.TaskLLMTransition,
 	reasonLabel := "failed consecutive calls"
 	if isQuotaExhaustedError(cause) {
 		reasonLabel = "quota exhausted"
+	} else if isRateLimitedError(cause) {
+		reasonLabel = "rate limited (429)"
 	}
 	summary := fmt.Sprintf("%s %s", llmAuditProfileLabel(previous), reasonLabel)
 	if transition.NextProfileID != nil {

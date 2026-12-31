@@ -2066,13 +2066,16 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	pepLocal := b.localPEPDir(taskID)
 	pepHost := b.hostPEPDir(ctx, taskID)
 	// Creates ca-priv/ca-pub/audit with their strict modes. Idempotent on
-	// resume/re-entry: chmodPEPDir skips directories that already carry
-	// exactly the required mode (they are owned by 10003:10003 by then and
-	// the runner holds no CAP_FOWNER), repairPEPDirContents never re-chowns
-	// files the PEP already owns and skips unlistable PEP-owned dirs (a
-	// 0700 ca-priv cannot be listed by a cap_drop: ALL runner), and on
-	// initial creation each chmod still runs BEFORE the chown hands the
-	// directory to the PEP user.
+	// resume/re-entry: chmodPEPDir refuses symlinked state dirs outright,
+	// skips directories that already carry containment-conforming modes
+	// (exactly the required mode, or a strict subset of it for the private
+	// 0700 dir — they are owned by 10003:10003 by then and the runner holds
+	// no CAP_FOWNER), and fails closed with a mode/owner-uid diagnostic when a
+	// genuinely non-conforming dir cannot be repaired. repairPEPDirContents
+	// never re-chowns files the PEP already owns and skips unlistable
+	// PEP-owned dirs (a 0700 ca-priv cannot be listed by a cap_drop: ALL
+	// runner), and on initial creation each chmod still runs BEFORE the chown
+	// hands the directory to the PEP user.
 	if err := ensurePEPStateDirs(pepLocal); err != nil {
 		return "", err
 	}
@@ -2140,16 +2143,30 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 // waitPEPHealthy polls the 3-plane healthcheck until healthy, failing closed
 // on an exited container (the supervisor verifies the sealed manifest BEFORE
 // binding any socket and exits 3 on a missing/tampered one) or on timeout.
+// The failure verdict carries the Docker healthcheck's own evidence — the
+// last probe's exit code and output — so an operator sees WHY the 3-plane
+// check never passed (Plane 2 :53 refused, CA not exported, ledger missing…)
+// instead of a bare "wait expired". A container Docker already marked
+// unhealthy keeps being polled to the same cap: a slow PEP can still flip
+// back to healthy, so the wait itself never fails earlier than the cap.
+//
+// The caller's context (parentCtx) is kept separate from the wait's own
+// deadline (waitCtx): when the loop exits, the parent verdict is checked
+// FIRST, so a caller deadline shorter than PEPTLSHealthTimeout (e.g. a 20s
+// HTTP/exec budget) is reported as the caller deadline plus the real elapsed
+// time, never misreported as the full "not healthy after 1m30s" cap.
 func (b *DockerBackend) waitPEPHealthy(ctx context.Context, pepName string) error {
-	ctx, cancel := context.WithTimeout(ctx, PEPTLSHealthTimeout)
+	parentCtx := ctx
+	waitCtx, cancel := context.WithTimeout(parentCtx, PEPTLSHealthTimeout)
 	defer cancel()
+	start := time.Now()
 	path := "/containers/" + url.PathEscape(pepName) + "/json"
+	lastProbe := ""
 	for {
-		resp, err := b.dockerDo(ctx, http.MethodGet, path, nil)
+		resp, err := b.dockerDo(waitCtx, http.MethodGet, path, nil)
 		if err != nil {
-			if ctx.Err() != nil {
-				// The wait itself expired: a healthcheck verdict, not a
-				// Docker outage.
+			if waitCtx.Err() != nil {
+				// The wait expired or the caller gave up: verdict below.
 				break
 			}
 			return fmt.Errorf("inspect pep %s health: %w", pepName, err)
@@ -2159,6 +2176,10 @@ func (b *DockerBackend) waitPEPHealthy(ctx context.Context, pepName string) erro
 				Status string `json:"Status"`
 				Health struct {
 					Status string `json:"Status"`
+					Log    []struct {
+						ExitCode int    `json:"ExitCode"`
+						Output   string `json:"Output"`
+					} `json:"Log"`
 				} `json:"Health"`
 			} `json:"State"`
 		}
@@ -2170,13 +2191,31 @@ func (b *DockerBackend) waitPEPHealthy(ctx context.Context, pepName string) erro
 		if info.State.Health.Status == "healthy" {
 			return nil
 		}
+		if n := len(info.State.Health.Log); n > 0 {
+			last := info.State.Health.Log[n-1]
+			lastProbe = fmt.Sprintf("last healthcheck probe exit=%d output=%q", last.ExitCode, last.Output)
+		}
 		if info.State.Status == "exited" || info.State.Status == "dead" {
 			return fmt.Errorf("pep %s exited before its 3-plane healthcheck passed (fail closed: an unreadable or tampered manifest exits 3); inspect its logs", pepName)
 		}
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
 		case <-time.After(500 * time.Millisecond):
 		}
+	}
+	// The PARENT verdict comes first — it covers both a caller cancellation
+	// and a caller deadline shorter than the wait cap (context.WithTimeout
+	// propagates the parent's DeadlineExceeded into waitCtx too, so checking
+	// waitCtx alone could not tell the two apart). A 20s caller deadline must
+	// surface as a 20s caller deadline, never as "not healthy after 1m30s".
+	if err := parentCtx.Err(); err != nil {
+		if lastProbe != "" {
+			return fmt.Errorf("pep %s health wait interrupted after %s (fail closed: caller context %v; %s)", pepName, time.Since(start).Round(time.Millisecond), err, lastProbe)
+		}
+		return fmt.Errorf("pep %s health wait interrupted after %s (fail closed: caller context %v)", pepName, time.Since(start).Round(time.Millisecond), err)
+	}
+	if lastProbe != "" {
+		return fmt.Errorf("pep %s not healthy after %s (fail closed: %s)", pepName, PEPTLSHealthTimeout, lastProbe)
 	}
 	return fmt.Errorf("pep %s not healthy after %s (fail closed)", pepName, PEPTLSHealthTimeout)
 }
