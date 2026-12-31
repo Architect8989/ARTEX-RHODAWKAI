@@ -1492,8 +1492,8 @@ func (m *Manager) Close() error {
 		m.jepa.close()
 	}
 	m.stagnation.Load().stop()
-	if m.oob != nil && m.oob.listener != nil {
-		_ = m.oob.listener.Close()
+	if m.oob != nil {
+		m.oob.close()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

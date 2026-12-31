@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,6 +93,11 @@ func main() {
 			log.Fatalf("[egress-proxy] %v", err)
 		}
 	}
+	// Only next to the log that the runner names: the default above is inside the task
+	// directory, where the worker could write a list of its own.
+	if named := strings.TrimSpace(os.Getenv("ARTEX_EGRESS_LOG_PATH")); named != "" {
+		policy.TunnelsPath = filepath.Join(filepath.Dir(named), sandbox.TunnelsFile)
+	}
 	proxy := sandbox.NewEgressProxy(policy)
 
 	// PR3: optional upstream chaining. With ARTEX_UPSTREAM_PROXY set, every
@@ -114,15 +120,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// The direct leg (:3129, DefaultCaptureDirectPort) is the panel-facing
-	// direct-to-PEP entry whenever upstream chaining is configured: the
-	// panel routes its own tool traffic (WebFetch, wire tools) through the
-	// endpoint sandbox.PEPPanelProxyURL reports (ExecResponse.PEPProxyURL),
-	// which is this leg — NEVER the :3128 capture entry, whose allowed hops
-	// are forwarded to the recording proxy the panel's own fetches already
-	// run inside. A plain panel CONNECT or plain-HTTP request here is
-	// checked against the same policy and chained into the PEP; no capture
-	// token is involved and no target hop bypasses the PEP.
+	// The direct leg (:3129, DefaultCaptureDirectPort) is the recording
+	// proxy's callback entry: the capture chain hands allowed hops back
+	// through it (never the :3128 entry the panel-facing chain starts on).
+	// It is NOT the panel's entry anymore: the panel routes its own tool
+	// traffic (WebFetch, wire tools) through the authenticated panel-dial
+	// leg (:3130, started below when ARTEX_PANEL_DIAL_TOKEN is set), whose
+	// endpoint sandbox.PEPPanelProxyURL reports (ExecResponse.PEPProxyURL
+	// with ExecResponse.PEPProxyToken). On both legs an allowed hop is
+	// checked against the same policy and — in PEP mode — chained into the
+	// PEP; no target hop bypasses the PEP.
 	directStarted := false
 	// Traffic capture: the HTTP proxy hands allowed requests to the recording
 	// proxy, which sends them back through the direct leg. The direct leg is
@@ -143,6 +150,10 @@ func main() {
 		// recording path would bypass it.
 		direct.Upstream = proxy.Upstream
 		direct.FromRecorder = true
+		// Every request the recording proxy sends to the direct leg carries this
+		// token; the direct leg refuses one without it, so a worker that opens the
+		// direct-leg port itself gets no egress past it.
+		direct.CaptureDirectToken = token
 		directAddr := fmt.Sprintf(":%d", directPort)
 		go func() {
 			if err := direct.ListenAndServe(ctx, directAddr, ""); err != nil {
@@ -168,6 +179,23 @@ func main() {
 			}
 		}()
 		log.Printf("[egress-proxy] task=%s panel direct-to-PEP leg on %s (no capture chain)", taskID, directAddr)
+	}
+
+	panelDialToken := strings.TrimSpace(os.Getenv(sandbox.EnvPanelDialToken))
+	panelDialPortRaw := strings.TrimSpace(os.Getenv(sandbox.EnvPanelDialPort))
+	if panelDialToken != "" || panelDialPortRaw != "" {
+		panelDialPort := envInt(sandbox.EnvPanelDialPort, sandbox.DefaultPanelDialPort)
+		panelProxy, err := sandbox.NewPanelDialProxy(policy, panelDialToken)
+		if err != nil {
+			log.Fatalf("[egress-proxy] %v", err)
+		}
+		panelAddr := fmt.Sprintf(":%d", panelDialPort)
+		go func() {
+			if err := panelProxy.ListenAndServe(ctx, panelAddr, ""); err != nil {
+				log.Fatalf("[egress-proxy] panel dial listener failed: %v", err)
+			}
+		}()
+		log.Printf("[egress-proxy] task=%s panel-dial=%s", taskID, panelAddr)
 	}
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)

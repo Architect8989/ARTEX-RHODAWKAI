@@ -5,8 +5,9 @@ package agent
 //
 // In PEP mode the runner provisions artex-pep-<task> and reports a
 // panel-reachable PEP-chaining HTTP proxy endpoint per task
-// (sandbox.PanelPEPProxyURL: the task egress proxy's direct-to-PEP leg
-// :3129, whose upstream chain is exclusively artex-pep-<task>:8080). Every
+// (sandbox.PanelPEPProxyURL: the task egress proxy's authenticated
+// panel-dial leg :3130, whose upstream chain is exclusively
+// artex-pep-<task>:8080). Every
 // connection a panel-side tool dialer opens to a target then goes through
 // that endpoint, so the PEP's sealed scope manifest, destructive-verb rules,
 // DNS guard and hash-chained audit ledger see the same traffic they see from
@@ -22,6 +23,7 @@ package agent
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -45,23 +47,38 @@ const pepConnectTimeout = 15 * time.Second
 
 // dialPEPChained opens host:port through the task's PEP-chaining HTTP proxy
 // endpoint. baseDial opens the endpoint itself (the checked sandbox dialer or
-// the recording proxy's pinned upstream opener); intercept.WithOwnProxyHop
-// marks that one connection as the task's own proxy infrastructure so the
-// target gate applies the task's own-proxy exemptions to it and nothing else.
-// The CONNECT carries the ORIGINAL host name, so the PEP resolves it through
-// its own DNS guard (Plane 2) and enforces the sealed manifest against the
-// name an operator sealed — never against a panel-resolved address.
-func dialPEPChained(ctx context.Context, baseDial func(ctx context.Context, network, addr string) (net.Conn, error), pepURL, network, host string, port int) (net.Conn, error) {
+// the recording proxy's pinned upstream opener; nil falls back to the plain
+// net dialer); intercept.WithOwnProxyHop marks that one connection as the
+// task's own proxy infrastructure so the target gate applies the task's
+// own-proxy exemptions to it and nothing else. token is the per-task
+// panel-dial secret the runner bound with the endpoint: the CONNECT
+// authenticates with it exactly like the egress-dial panel channel (Basic
+// auth "panel:<token>", plus the sanitized tool tag), so the upstream v0.7.3
+// token-authenticated panel-dial listener accepts the tunnel. The CONNECT
+// carries the ORIGINAL host name, so the PEP resolves it through its own DNS
+// guard (Plane 2) and enforces the sealed manifest against the name an
+// operator sealed — never against a panel-resolved address.
+func dialPEPChained(ctx context.Context, baseDial func(ctx context.Context, network, addr string) (net.Conn, error), pepURL, token, tool, network, host string, port int) (net.Conn, error) {
 	pepHost, pepPort, ok := sandbox.ParseHTTPProxyHostPort(pepURL)
 	if !ok {
 		return nil, fmt.Errorf("%s: the PEP-chaining endpoint %q of the task is invalid, dial refused (no direct egress fallback)", ErrPEPRequiredUnavailable, pepURL)
 	}
+	if !sandbox.IsValidPanelDialToken(token) {
+		// The merged proxy's panel-dial leg refuses unauthenticated CONNECTs:
+		// a bound endpoint without a valid token cannot carry the tunnel, so
+		// this dial fails closed instead of falling back to a direct dial.
+		return nil, fmt.Errorf("%s: the runner bound no panel-dial token for the PEP-chaining endpoint of the task, dial refused (no direct egress fallback)", ErrPEPRequiredUnavailable)
+	}
 	pepAddr := net.JoinHostPort(pepHost, strconv.Itoa(pepPort))
+	if baseDial == nil {
+		var d net.Dialer
+		baseDial = d.DialContext
+	}
 	conn, err := baseDial(intercept.WithOwnProxyHop(ctx), network, pepAddr)
 	if err != nil {
 		return nil, fmt.Errorf("%s: the PEP-chaining endpoint %s of the task is unreachable, no direct egress fallback: %w", ErrPEPRequiredUnavailable, pepAddr, err)
 	}
-	tunneled, err := pepConnectThrough(conn, host, port)
+	tunneled, err := pepConnectThrough(conn, token, tool, host, port)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ErrPEPRequiredUnavailable, err)
 	}
@@ -69,13 +86,19 @@ func dialPEPChained(ctx context.Context, baseDial func(ctx context.Context, netw
 }
 
 // pepConnectThrough turns an open connection to the PEP-chaining endpoint into
-// a tunnel to host:port with one HTTP CONNECT request, and returns a conn
-// whose reads resume after the response head (a reader that buffered past the
-// head keeps every tunnel byte).
-func pepConnectThrough(conn net.Conn, host string, port int) (net.Conn, error) {
+// a tunnel to host:port with one authenticated HTTP CONNECT request, and
+// returns a conn whose reads resume after the response head (a reader that
+// buffered past the head keeps every tunnel byte).
+func pepConnectThrough(conn net.Conn, token, tool, host string, port int) (net.Conn, error) {
 	target := net.JoinHostPort(host, strconv.Itoa(port))
 	_ = conn.SetDeadline(time.Now().Add(pepConnectTimeout))
-	head := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
+	head := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n"
+	if sandbox.IsValidPanelDialToken(token) {
+		auth := base64.StdEncoding.EncodeToString([]byte(sandbox.PanelDialUser + ":" + token))
+		head += "Proxy-Authorization: Basic " + auth + "\r\n"
+		head += sandbox.PanelDialToolHeader + ": " + sandbox.SanitizePanelDialTool(tool) + "\r\n"
+	}
+	head += "\r\n"
 	if _, err := io.WriteString(conn, head); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("PEP CONNECT %s: %w", target, err)
@@ -139,25 +162,25 @@ const ensurePEPTimeout = 150 * time.Second
 // never a URL to dial directly. On success the endpoint is recorded exactly
 // like an exec response's (RecordPanelPEPProxy), so the next dial — and the
 // target gate's own-proxy exemptions — see it immediately.
-func ensurePEPEndpoint(ctx context.Context, taskID string) (string, error) {
+func ensurePEPEndpoint(ctx context.Context, taskID string) (string, string, error) {
 	ex := activeSandboxExecutor.Load()
 	if ex == nil || ex.Mode != sandbox.ModeRequired || ex.Runner == nil {
-		return "", fmt.Errorf("%s: no sandbox executor in required mode with a runner client, cannot provision the task PEP (no direct egress fallback)", ErrPEPRequiredUnavailable)
+		return "", "", fmt.Errorf("%s: no sandbox executor in required mode with a runner client, cannot provision the task PEP (no direct egress fallback)", ErrPEPRequiredUnavailable)
 	}
 	prov, ok := ex.Runner.(EnsureProvisioner)
 	if !ok {
-		return "", fmt.Errorf("%s: the runner client cannot provision a sandbox without a command (no direct egress fallback)", ErrPEPRequiredUnavailable)
+		return "", "", fmt.Errorf("%s: the runner client cannot provision a sandbox without a command (no direct egress fallback)", ErrPEPRequiredUnavailable)
 	}
 	info, ok := SandboxRunInfoFromContext(ctx)
 	if !ok || info.TaskID == "" {
-		return "", fmt.Errorf("%s: no task sandbox run info in context, cannot provision the task PEP (no direct egress fallback)", ErrPEPRequiredUnavailable)
+		return "", "", fmt.Errorf("%s: no task sandbox run info in context, cannot provision the task PEP (no direct egress fallback)", ErrPEPRequiredUnavailable)
 	}
 	// Refresh the scope the same way an exec would: an operator approval
 	// or revocation mid-task applies to the provisioned policy at once,
 	// and an unreadable policy is never replaced by a stale one.
 	info, err := CurrentSandboxRunInfo(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%s: cannot read the task scope to provision the PEP: %v (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
+		return "", "", fmt.Errorf("%s: cannot read the task scope to provision the PEP: %v (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
 	}
 	ectx, cancel := context.WithTimeout(ctx, ensurePEPTimeout)
 	defer cancel()
@@ -171,7 +194,7 @@ func ensurePEPEndpoint(ctx context.Context, taskID string) (string, error) {
 	}
 	resp, err := prov.Ensure(ectx, taskID, req)
 	if err != nil {
-		return "", fmt.Errorf("%s: provisioning the task PEP chain failed: %v (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
+		return "", "", fmt.Errorf("%s: provisioning the task PEP chain failed: %v (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
 	}
 	if resp.PEPEnabled {
 		sandbox.SetPEPModeEnabled(true)
@@ -181,24 +204,24 @@ func ensurePEPEndpoint(ctx context.Context, taskID string) (string, error) {
 	// runner image, a runner that stopped provisioning the PEP) is not a
 	// reason to dial anything directly.
 	if resp.PEPProxyURL == "" {
-		return "", fmt.Errorf("%s: the runner provisioned no PEP-chaining endpoint (no direct egress fallback)", ErrPEPRequiredUnavailable)
+		return "", "", fmt.Errorf("%s: the runner provisioned no PEP-chaining endpoint (no direct egress fallback)", ErrPEPRequiredUnavailable)
 	}
-	sandbox.RecordPanelPEPProxy(taskID, resp.PEPProxyURL)
-	return resp.PEPProxyURL, nil
+	sandbox.RecordPanelPEPProxy(taskID, resp.PEPProxyURL, resp.PEPProxyToken)
+	return resp.PEPProxyURL, resp.PEPProxyToken, nil
 }
 
 // pepDialRouting is the shared PEP containment decision of the panel-side
 // dialers (sandboxScopeDialContextDynamic for WebFetch/cve_lookup/custom http
 // tools, wirePolicyDial for the wire tools): it returns the task's
-// PEP-chaining endpoint — bound, or lazily provisioned through the runner's
-// ensure path on the first panel-side dial of a task that has executed no
-// command yet — a fail-closed error when PEP mode is active and no endpoint
-// can be bound, and handled=false when PEP mode is off (the dialer proceeds
-// exactly as before).
-func pepDialRouting(ctx context.Context, taskID string) (pepURL string, ok bool, err error) {
+// PEP-chaining endpoint with its panel-dial token — bound, or lazily
+// provisioned through the runner's ensure path on the first panel-side dial
+// of a task that has executed no command yet — a fail-closed error when PEP
+// mode is active and no endpoint can be bound, and handled=false when PEP
+// mode is off (the dialer proceeds exactly as before).
+func pepDialRouting(ctx context.Context, taskID string) (pepURL, token string, ok bool, err error) {
 	pepURL = sandbox.PanelPEPProxyURL(taskID)
 	if pepURL != "" {
-		return pepURL, true, nil
+		return pepURL, sandbox.PanelPEPProxyToken(taskID), true, nil
 	}
 	if sandbox.PEPModeEnabled() {
 		// Cold start: provision the sandbox now (the runner starts the
@@ -206,11 +229,11 @@ func pepDialRouting(ctx context.Context, taskID string) (pepURL string, ok bool,
 		// and use the endpoint it reports. Every ensure failure is
 		// fail-closed — provisioning trouble never widens into a
 		// direct dial.
-		pepURL, ferr := ensurePEPEndpoint(ctx, taskID)
+		pepURL, token, ferr := ensurePEPEndpoint(ctx, taskID)
 		if ferr != nil {
-			return "", true, ferr
+			return "", "", true, ferr
 		}
-		return pepURL, true, nil
+		return pepURL, token, true, nil
 	}
-	return "", false, nil
+	return "", "", false, nil
 }

@@ -55,6 +55,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 		mux:     http.NewServeMux(),
 	}
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/egress-dial", rs.withAuth(rs.handleEgressDial))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/ensure", rs.withAuth(rs.handleEnsure))
@@ -296,9 +297,18 @@ func (rs *RunnerServer) handleEnsure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req EnsureRequest
+	// 1 MiB covered the pre-PR9 request; PR9 adds the sealed compiled manifest
+	// a bound task carries (up to MaxScopeManifestBytes, base64-encoded by
+	// encoding/json), so the cap grows by that bound plus headroom — the same
+	// limit the exec route enforces.
 	dec := json.NewDecoder(io.LimitReader(r.Body, (1<<20)+MaxScopeManifestBytes+(64<<10)))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: trailing data")
 		return
 	}
 	if err := ValidateEnsureRequest(&req); err != nil {
@@ -306,6 +316,61 @@ func (rs *RunnerServer) handleEnsure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := b.Ensure(r.Context(), taskID, req)
+	if err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, res)
+}
+
+// handleEgressDial resolves the task's authenticated panel-dial endpoint
+// (EnsureEgressDial): the panel calls it before opening a tunnel to
+// artex-egress-<id> so its own target dialers never dial a target host
+// directly from the panel network namespace.
+func (rs *RunnerServer) handleEgressDial(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := ValidateTaskID(taskID); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req EgressDialRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: trailing data")
+		return
+	}
+	scope := ExecRequest{
+		Argv:         []string{"true"},
+		ScopeDomains: req.ScopeDomains,
+		ScopeCIDRs:   req.ScopeCIDRs,
+		DenyRules:    req.DenyRules,
+		Capture:      req.Capture,
+	}
+	if err := ValidateExecRequest(&scope); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if d := scope.droppedScope; len(d) > 0 {
+		if len(d) > 20 {
+			d = append(d[:20:20], fmt.Sprintf("... %d more", len(scope.droppedScope)-20))
+		}
+		log.Printf("[runner] task %s egress-dial: dropped %d invalid scope entries: %q", taskID, len(scope.droppedScope), d)
+	}
+	req.ScopeDomains = scope.ScopeDomains
+	req.ScopeCIDRs = scope.ScopeCIDRs
+	req.DenyRules = scope.DenyRules
+	req.Capture = scope.Capture
+	b, ok := rs.backend.(EgressDialRunner)
+	if !ok {
+		writeRunnerErr(w, http.StatusBadRequest, "panel egress dial is not supported by this backend")
+		return
+	}
+	res, err := b.EnsureEgressDial(r.Context(), taskID, req)
 	if err != nil {
 		rs.writeBackendErr(w, err)
 		return

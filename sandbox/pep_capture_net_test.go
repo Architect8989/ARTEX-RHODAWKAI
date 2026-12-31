@@ -154,8 +154,8 @@ func TestDockerPEPCaptureNetWithoutCapture(t *testing.T) {
 	if !resp.PEPEnabled {
 		t.Fatal("Ensure in PEP mode must report PEPEnabled")
 	}
-	if want := "http://" + ProxyName("7") + ":3129"; resp.PEPProxyURL != want {
-		t.Fatalf("PEPProxyURL = %q, want %q (the :3129 direct-to-PEP leg)", resp.PEPProxyURL, want)
+	if want := "http://" + ProxyName("7") + ":3130"; resp.PEPProxyURL != want {
+		t.Fatalf("PEPProxyURL = %q, want %q (the :3130 authenticated panel-dial leg)", resp.PEPProxyURL, want)
 	}
 	if strings.Contains(resp.PEPProxyURL, ":3128") {
 		t.Fatalf("PEPProxyURL = %q must never name the :3128 capture entry leg", resp.PEPProxyURL)
@@ -185,8 +185,8 @@ func TestDockerPEPCaptureNetWithoutCapture(t *testing.T) {
 	if connectHas(connects2, DefaultEgressNet+":proxy-") {
 		t.Fatalf("network connects after capture-on = %v, the PEP-mode proxy must never join egress-net", connects2)
 	}
-	if want := "http://" + ProxyName("7") + ":3129"; resp2.PEPProxyURL != want {
-		t.Fatalf("capture-on PEPProxyURL = %q, want %q", resp2.PEPProxyURL, want)
+	if want := "http://" + ProxyName("7") + ":3130"; resp2.PEPProxyURL != want {
+		t.Fatalf("capture-on PEPProxyURL = %q, want %q (the :3130 authenticated panel-dial leg)", resp2.PEPProxyURL, want)
 	}
 }
 

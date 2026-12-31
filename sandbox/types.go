@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -98,6 +99,20 @@ const (
 	MaxCaptureCAPEMBytes = 16 << 10
 	// MaxCaptureTokenBytes bounds ExecCapture.Token.
 	MaxCaptureTokenBytes = 128
+
+	// Panel-to-egress-proxy raw-TCP CONNECT channel (docs/SANDBOX.md).
+	// Panel-executed target dialers open authenticated raw TCP CONNECT tunnels
+	// through artex-egress-<id> on DefaultPanelDialPort instead of dialling
+	// target hosts directly from the panel network namespace.
+	EnvPanelDialPort        = "ARTEX_PANEL_DIAL_PORT"
+	EnvPanelDialToken       = "ARTEX_PANEL_DIAL_TOKEN"
+	DefaultPanelDialPort    = 3130
+	PanelDialUser           = "panel"
+	PanelDialToolHeader     = "X-Artex-Tool"
+	PanelDialPinnedIPHeader = "X-Artex-Pinned-IP"
+	PanelDialAuthErrHeader  = "X-Artex-Auth-Error"
+	MinPanelDialTokenLen    = 32
+	MaxPanelDialTokenLen    = 128
 
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
@@ -210,24 +225,26 @@ func PEPName(taskID string) string { return "artex-pep-" + taskID }
 // PEPPanelProxyURL is the panel-reachable HTTP proxy endpoint whose upstream
 // chain is the task's PEP: the task egress proxy by its stable container name
 // (resolvable on capture-net, the one network the panel shares with task
-// proxies) on its direct-to-PEP leg, DefaultCaptureDirectPort (:3129).
+// proxies) on its authenticated panel-dial leg, DefaultPanelDialPort (:3130),
+// carrying the per-task panel-dial token (ExecResponse.PEPProxyToken).
 //
 // The port is NOT DefaultProxyPort (:3128): whenever traffic capture is on,
 // :3128 is the capture chain's entry leg, whose every allowed hop is forwarded
 // to the recording proxy (artex:8788) — dialing it from the panel (whose
 // WebFetch already runs inside that recording proxy) would bounce the traffic
-// back into the recording proxy (double capture, nested MITM) and conflict
-// with a Kubernetes NetworkPolicy that admits panel ingress on :3129 only.
-// The runner always starts the direct leg in PEP mode (capture on or off), and
-// on the direct leg a plain panel CONNECT or plain-HTTP request is checked
-// against the same policy and chained into artex-pep-<task>:8080 (Plane 1) —
-// no capture token is required, and no target hop bypasses the PEP. In PEP
-// mode the egress proxy never joins egress-net, so :3129 is the only
+// back into the recording proxy (double capture, nested MITM). It is also not
+// DefaultCaptureDirectPort (:3129), the leg the recording proxy itself calls
+// back into: the panel-dial leg is the one entry that authenticates the panel
+// with the per-task panel-dial token. The runner always provisions the panel
+// leg in PEP mode (capture on or off), and on it an authenticated panel
+// CONNECT is checked against the same policy and chained into
+// artex-pep-<task>:8080 (Plane 1) — no target hop bypasses the PEP. In PEP
+// mode the egress proxy never joins egress-net, so :3130 is the only
 // panel-reachable, PEP-enforced entry. The panel-side tool dialers (WebFetch,
 // wire tools) route through this endpoint in PEP mode and fail closed
 // (PEP_REQUIRED_UNAVAILABLE) while no endpoint is bound.
 func PEPPanelProxyURL(taskID string) string {
-	return "http://" + net.JoinHostPort(ProxyName(taskID), strconv.Itoa(DefaultCaptureDirectPort))
+	return "http://" + net.JoinHostPort(ProxyName(taskID), strconv.Itoa(DefaultPanelDialPort))
 }
 
 // Typed client / runner errors.
@@ -357,6 +374,9 @@ type ExecRequest struct {
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
 	// variables, whose paths do not exist in the worker.
 	Capture *ExecCapture `json:"capture,omitempty"`
+	// Tunnels replaces the tunnels of the task once the command has ended, an empty
+	// list removes them. Without it, or when the call fails, they stay as they are.
+	Tunnels *[]Tunnel `json:"tunnels,omitempty"`
 	// WorkerMemoryProfile selects the task's worker memory profile; empty means
 	// standard. Heavy is only accepted when configured on the runner.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
@@ -433,11 +453,20 @@ type ExecResponse struct {
 	PEPEnabled bool `json:"pep_enabled,omitempty"`
 	// PEPProxyURL is the HTTP proxy endpoint the PANEL can dial so its own
 	// tool traffic (WebFetch, wire tools) traverses the same enforcement
-	// chain as the worker: the task's egress proxy, whose only upstream in
+	// chain as the worker: the task's egress proxy on its authenticated
+	// panel-dial leg (DefaultPanelDialPort :3130), whose only upstream in
 	// PEP mode is artex-pep-<task>:8080 (Plane 1, sealed scope manifest,
 	// audit_chain.jsonl). Empty means no panel-reachable PEP-chaining
 	// endpoint is bound — under PEPEnabled the panel fails closed.
 	PEPProxyURL string `json:"pep_proxy_url,omitempty"`
+	// PEPProxyToken is the per-task panel-dial secret for PEPProxyURL: the
+	// panel sends it as Proxy-Authorization on the :3130 CONNECT, the same
+	// authenticated scheme the panel-dial channel uses. Empty (an older
+	// runner) keeps the endpoint unusable — panel egress fails closed.
+	PEPProxyToken string `json:"pep_proxy_token,omitempty"`
+	// TunnelsRouted confirms that the egress proxy uses the Tunnels of the request.
+	// An older runner and the Kubernetes backend do not set it.
+	TunnelsRouted bool `json:"tunnels_routed,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.
@@ -453,6 +482,32 @@ type CancelExecResponse struct {
 // DeleteResponse is the response body for DELETE /v1/tasks/{id}.
 type DeleteResponse struct {
 	Deleted bool `json:"deleted"`
+}
+
+// EgressDialRequest is the request body for POST /v1/tasks/{id}/egress-dial.
+// It reconciles the task's egress proxy with the latest scope, deny rules, and
+// capture state so panel-executed target tools traverse the exact same
+// per-task egress proxy as worker commands.
+type EgressDialRequest struct {
+	ScopeDomains []string     `json:"scope_domains,omitempty"`
+	ScopeCIDRs   []string     `json:"scope_cidrs,omitempty"`
+	DenyRules    []DenyRule   `json:"deny_rules,omitempty"`
+	Capture      *ExecCapture `json:"capture,omitempty"`
+}
+
+// EgressDialResponse is the response body for POST /v1/tasks/{id}/egress-dial.
+// Addr is the host:port of the task's egress proxy panel-dial listener
+// reachable from the panel, and Token is the per-task secret required in
+// Proxy-Authorization: Basic base64("panel:<token>").
+type EgressDialResponse struct {
+	Addr  string `json:"addr"`
+	Token string `json:"token"`
+}
+
+// EgressDialRunner is an optional Backend extension implemented by backends
+// that support panel-to-egress-proxy raw TCP CONNECT tunnels.
+type EgressDialRunner interface {
+	EnsureEgressDial(ctx context.Context, taskID string, req EgressDialRequest) (EgressDialResponse, error)
 }
 
 // A worker keeps its opaque identity when a new runner adopts it. An entry
