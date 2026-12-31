@@ -146,10 +146,15 @@ func TestPEPHealthWaitReturnsOnHealthy(t *testing.T) {
 	}
 }
 
-// A caller deadline SHORTER than the wait cap (e.g. a 20s exec/HTTP budget)
+// A caller deadline SHORTER than the wait cap (e.g. a short exec/HTTP budget)
 // must be reported as the parent deadline plus the real elapsed time — never
 // misreported as the full "not healthy after 1m30s" cap — and the last probe
-// evidence must ride along in that verdict too.
+// evidence must ride along in that verdict too. The elapsed time is verified
+// by PARSING the duration out of the verdict, not by substring matching:
+// a substring like "20." misses whenever the rounded duration lands on an
+// exact whole second ("20s"), which flaked this test on the VPS. The 250ms
+// parent budget exercises the exact same first-poll + select + parent-
+// deadline code path while keeping the ./sandbox suite fast.
 func TestPEPHealthWaitParentDeadlineReportedNotCap(t *testing.T) {
 	defer func(v int64) { PEPTLSHealthTimeout = time.Duration(v) }(int64(PEPTLSHealthTimeout))
 	PEPTLSHealthTimeout = time.Minute // the cap is never reached in this test
@@ -161,20 +166,28 @@ func TestPEPHealthWaitParentDeadlineReportedNotCap(t *testing.T) {
 		script.handler(w)
 	}))
 
-	parentCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	parentCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 	err := b.waitPEPHealthy(parentCtx, "artex-pep-7")
 	if err == nil {
 		t.Fatal("a parent deadline shorter than the cap must still fail closed")
 	}
 	if strings.Contains(err.Error(), "not healthy after") {
-		t.Fatalf("a 20s caller deadline must not be misreported as the 1m30s cap: %v", err)
+		t.Fatalf("a caller deadline must not be misreported as the 1m30s cap: %v", err)
 	}
 	if !strings.Contains(err.Error(), "interrupted") || !strings.Contains(err.Error(), "context deadline exceeded") {
 		t.Fatalf("the verdict must name the parent deadline: %v", err)
 	}
-	if !strings.Contains(err.Error(), "20.") {
-		t.Fatalf("the verdict must report the real elapsed time (~20s), got: %v", err)
+	// Extract the real elapsed duration from "interrupted after <dur> (fail
+	// closed: …)" and assert it numerically — formatting-proof.
+	_, after, _ := strings.Cut(err.Error(), "interrupted after ")
+	durPart, _, _ := strings.Cut(after, " (")
+	elapsed, parseErr := time.ParseDuration(durPart)
+	if parseErr != nil {
+		t.Fatalf("verdict must carry a parseable elapsed duration, got %q in: %v (%v)", durPart, err, parseErr)
+	}
+	if elapsed < 100*time.Millisecond || elapsed >= PEPTLSHealthTimeout {
+		t.Fatalf("elapsed must reflect the short parent deadline (>= 100ms, < %v), got %v in: %v", PEPTLSHealthTimeout, elapsed, err)
 	}
 	if !strings.Contains(err.Error(), ":53 refused") {
 		t.Fatalf("the verdict must carry the last probe evidence: %v", err)
