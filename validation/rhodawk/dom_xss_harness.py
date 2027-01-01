@@ -28,7 +28,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import glob
 import json
+import os
 import sys
 import uuid
 from dataclasses import dataclass, asdict
@@ -37,6 +39,25 @@ from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 USER_AGENT = "rhodawk-bounty-hunter/dom_xss_harness"
 
 CONFIRMED, POSSIBLE = "[CONFIRMED]", "[POSSIBLE]"
+
+# Playwright's revision-table layout under PLAYWRIGHT_BROWSERS_PATH: the
+# headless shell (preferred — it is the build Playwright itself uses for
+# headless runs) and the full Chromium. `*` is the revision (e.g. 1255); the
+# Python client's own pinned revision is deliberately NOT used, so an
+# upstream Node Playwright upgrade that changes the installed revision never
+# breaks this harness (STRICT SINGLE-CHROMIUM: the binary the image installs
+# is the only one anyone may launch). The inner directory name changed across
+# Playwright releases (`chrome-linux` → `chrome-linux64` /
+# `chrome-headless-shell-linux64`, upstream Chromium's own naming), so both
+# eras are covered.
+_HEADLESS_SHELL_GLOBS = (
+    "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
+    "chromium_headless_shell-*/chrome-linux/headless_shell",
+)
+_CHROMIUM_GLOBS = (
+    "chromium-*/chrome-linux64/chrome",
+    "chromium-*/chrome-linux/chrome",
+)
 
 
 def canary() -> str:
@@ -124,6 +145,73 @@ def classify(url: str, payload: Payload, fired_markers: set[str], dom_html: str)
     return None
 
 
+def resolve_chromium_executable(browsers_path: str | None = None) -> str | None:
+    """Pure: resolve the shared Chromium executable from PLAYWRIGHT_BROWSERS_PATH.
+
+    Returns the newest existing `chromium_headless_shell-*/chrome-linux/
+    headless_shell` (preferred) or `chromium-*/chrome-linux/chrome` under the
+    directory, or None when the path is unset/empty/holds no build. None makes
+    the caller fall back to Playwright's own revision lookup, so a developer
+    run without the image layout still works when the revisions happen to
+    match; with the path set but empty of builds the caller raises
+    FileNotFoundError (fail closed — the image promised a browser there).
+    """
+    root = (browsers_path if browsers_path is not None
+            else os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    if not root or root == "0" or not os.path.isdir(root):
+        return None
+    for pattern in (*_HEADLESS_SHELL_GLOBS, *_CHROMIUM_GLOBS):
+        # Highest revision wins (glob results sort lexically; revision numbers
+        # of the same digit count sort correctly, and a mixed-width list is
+        # ordered numerically by zero-padding — Playwright revisions grow).
+        candidates = sorted(glob.glob(os.path.join(root, pattern)), reverse=True)
+        for path in candidates:
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+    return None
+
+
+def _launch_args(in_container: bool | None = None, as_root: bool | None = None) -> list[str]:
+    """Container-safe launch flags, applied exactly when they are needed.
+
+    The panel image strips every setuid/setgid binary (`find / -perm /6000
+    -exec chmod a-s`), so Chromium's SUID sandbox does not exist there, and
+    the validator subprocess runs inside the container (spawned by the Go
+    server) — root or unprivileged, with or without userns. `--no-sandbox`
+    is therefore required inside a container and refused nowhere else; the
+    heuristic covers root (euid 0), any container (/.dockerenv), and an
+    explicit operator opt-in. Outside containers with a working userns
+    sandbox, no flag is added and Chromium keeps its sandbox.
+    `--disable-dev-shm-usage` avoids the small container /dev/shm crashing
+    long pages; harmless elsewhere, so it rides only with the sandbox flag.
+    """
+    if in_container is None:
+        in_container = os.path.exists("/.dockerenv")
+    if as_root is None:
+        as_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    forced = os.environ.get("ARTEX_VALIDATOR_NO_SANDBOX", "") == "1"
+    if in_container or as_root or forced:
+        return ["--no-sandbox", "--disable-dev-shm-usage"]
+    return []
+
+
+def _timeout_budget_ms(timeout_ms: int) -> int:
+    """Bound the harness by the validator's own budget (ARTEX_VALIDATOR_TIMEOUT,
+    whole seconds, forwarded by the Go caller) — the per-finding timeout can
+    never exceed what the whole validation run is allowed to take. Unset or
+    unparsable: the finding's timeout stands (the Go side still killpg's the
+    whole process group at the deadline)."""
+    raw = (os.environ.get("ARTEX_VALIDATOR_TIMEOUT") or "").strip()
+    try:
+        budget_s = int(raw)
+    except ValueError:
+        return max(1, timeout_ms)
+    if budget_s <= 0:
+        return max(1, timeout_ms)
+    # Keep headroom for context/screenshot teardown under the process budget.
+    return max(1, min(timeout_ms, budget_s * 1000 - 2000))
+
+
 def run(url: str, params: list[str], timeout_ms: int, shot: str | None) -> list[Finding]:
     """Drive headless Chromium over every (param, payload). Lazy-imports
     Playwright so the pure core above stays importable without a browser."""
@@ -132,13 +220,23 @@ def run(url: str, params: list[str], timeout_ms: int, shot: str | None) -> list[
     except ImportError as exc:  # pragma: no cover - exercised only without the dep
         raise FileNotFoundError("playwright") from exc
 
+    browsers_path = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    executable = resolve_chromium_executable(browsers_path)
+    if browsers_path and executable is None:
+        # The image promised a Chromium build under PLAYWRIGHT_BROWSERS_PATH
+        # and none is there: fail closed (no silent second download, no
+        # revision-lottery fallback).
+        raise FileNotFoundError("chromium under " + browsers_path)
+
     targets = params or discover_params(url)
     if not targets:
         raise ValueError("no parameters to test — pass --params or include ?query/#fragment in the URL")
 
+    page_timeout = _timeout_budget_ms(timeout_ms)
     findings: list[Finding] = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        browser = pw.chromium.launch(headless=True, executable_path=executable,
+                                     args=_launch_args())
         for param in targets:
             for payload in dom_payloads(param, canary()):
                 fired: set[str] = set()
@@ -150,7 +248,7 @@ def run(url: str, params: list[str], timeout_ms: int, shot: str | None) -> list[
                 page.on("console", lambda msg, _f=fired: _f.add(msg.text))
                 target_url = inject(url, param, payload.raw)
                 try:
-                    page.goto(target_url, timeout=timeout_ms, wait_until="load")
+                    page.goto(target_url, timeout=page_timeout, wait_until="load")
                     page.wait_for_timeout(400)  # let async sinks fire
                     dom_html = page.content()
                 except Exception as exc:  # noqa: BLE001 - a broken nav shouldn't kill the sweep

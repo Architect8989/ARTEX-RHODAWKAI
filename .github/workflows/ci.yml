@@ -640,3 +640,11 @@ jobs:
       - name: PEP passive-intel allowlist suite (S3)
         working-directory: pep
         run: python3 -m unittest rhodawk.proxy.passive_intel_test -v
+      # The vendored 5-gate validator's python suite (stdlib-only, browser-free):
+      # the DOM-XSS harness's version-decoupled Chromium resolution from
+      # PLAYWRIGHT_BROWSERS_PATH, the container-safe launch flags, the
+      # ARTEX_VALIDATOR_TIMEOUT bound, and the evidence_linked gate cascade
+      # (Gate E runs only on a technically-confirmed verifier; bound traffic
+      # rows ride along as metadata-only references).
+      - name: validator suite (DOM-XSS launch + evidence gate)
+        run: python3 -m unittest discover -s validation/tests -p 'test_*.py' -v

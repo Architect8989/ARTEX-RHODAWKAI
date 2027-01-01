@@ -300,6 +300,19 @@ RUN set -eux; \
 ARG PLAYWRIGHT_MCP_VERSION=0.0.86
 ARG PLAYWRIGHT_CLI_VERSION=0.1.25
 ARG PLAYWRIGHT_VERSION=1.65.1
+# Declared BEFORE the browser installs below: `playwright install` and both
+# playwright-core installs put the single Chromium build (revision 1255) into
+# /opt/ms-playwright — a root-owned, world-readable directory every browser
+# consumer shares: the Node Browser MCP, the shared-browser tooling, and the
+# vendored validator's DOM-XSS verifier (python3 -m
+# rhodawk.tools.validate_core) alike. The former /root/.cache/ms-playwright
+# made every non-root consumer depend on /root's 0711 traversal plus a
+# per-UID cache dance; under /opt with `chmod -R a+rX` below, no consumer
+# ever touches /root, and there is exactly ONE Chromium binary in the image
+# (STRICT SINGLE-CHROMIUM: nothing else may run `playwright install
+# chromium` — the Python client installs with
+# PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 further down).
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 COPY docker/playwright/package.json docker/playwright/package-lock.json /opt/playwright/
 # npm ci verifies every locked package (including transitive playwright-core)
 # against its SRI integrity digest without executing lifecycle scripts.
@@ -335,12 +348,20 @@ RUN set -eux; \
     if [ -x /opt/playwright/node_modules/@playwright/cli/node_modules/.bin/playwright-core ]; then \
       /opt/playwright/node_modules/@playwright/cli/node_modules/.bin/playwright-core install chromium; \
     fi; \
+    chmod -R a+rX /opt/ms-playwright; \
     npm cache clean --force; \
     rm -rf /var/lib/apt/lists/*
-# Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
-# directory (server/execpriv_unix.go); the browsers installed above stay in root's
-# cache, which /root's 0711 lets the executor reach.
-ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+# The Python playwright CLIENT for the vendored validator's DOM-XSS verifier
+# (validation/rhodawk/dom_xss_harness.py drives the same single Chromium
+# build through it). Client only: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 makes
+# "no second browser download" explicit, and nothing in this image runs
+# `playwright install` for this client — it launches the shared
+# /opt/ms-playwright build resolved by executable_path at runtime.
+# Hash-locked exactly like requirements-system.lock.
+COPY requirements-playwright.lock /tmp/requirements-playwright.lock
+RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 pip install --no-cache-dir --break-system-packages --require-hashes -r /tmp/requirements-playwright.lock \
+    && rm -f /tmp/requirements-playwright.lock \
+    && python -c 'from playwright.sync_api import sync_playwright'
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
