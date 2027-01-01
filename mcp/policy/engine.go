@@ -50,10 +50,14 @@ const (
 
 // PolicyVersion is the version of the policy contract served by
 // ContractFor (GET /api/mcp/policy) and rhodawk_mcp_policy_status.
-const PolicyVersion = "1.1.0"
+const PolicyVersion = "1.2.0"
 
 // ReadOnlyTools are the tools that execute without any gate. Sorted.
+// artex_get_finding / artex_get_finding_poc_bundle join upstream 435500e8:
+// both are strictly read-only GETs, so they enter the facade as read-only.
 var ReadOnlyTools = []string{
+	"artex_get_finding",
+	"artex_get_finding_poc_bundle",
 	"artex_get_task",
 	"artex_get_task_coverage",
 	"artex_get_task_egress",

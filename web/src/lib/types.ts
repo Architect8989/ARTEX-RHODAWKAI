@@ -82,6 +82,7 @@ export interface TaskTemplate {
   goal: string;
   category_id?: number | null; // preset category; null/absent = none
   intercept_rules?: AssetInterceptRuleInput[]; // preset task-level interception/allow rules
+  builtin?: boolean; // seeded objective template; editable/deletable like any template
   created_at: string;
   updated_at: string;
 }
@@ -1007,7 +1008,7 @@ export interface LLMAuditProfile {
 }
 
 export interface LLMTransition {
-  mode: "automatic" | "manual" | "exhausted" | "stall_escalation";
+  mode: "automatic" | "manual" | "exhausted" | "stall_escalation" | "scout_routing";
   reason: string;
   previous?: LLMAuditProfile;
   next?: LLMAuditProfile;
