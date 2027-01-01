@@ -35,10 +35,7 @@ function loadDictionaries(dir) {
 // loads, while duplicate-key detection runs on every file independently.
 const base = loadDictionaries(localeDir);
 const overlays = new Map(loadDictionaries(overlayDir));
-const dictionaries = base.map(([name, dict]) => [
-  name,
-  overlays.has(name) ? { ...dict, ...overlays.get(name) } : dict,
-]);
+const dictionaries = base.map(([name, dict]) => [name, overlays.has(name) ? { ...dict, ...overlays.get(name) } : dict]);
 
 const files = [];
 function walk(dir) {
@@ -75,7 +72,9 @@ for (const [name, dict] of dictionaries) {
       errors.push(`${name}: formatting tag mismatch for ${JSON.stringify(key)}`);
     }
   }
-  console.log(`i18n: ${calls.size} literal keys checked against ${Object.keys(dict).length} merged ${name} entries (base + overlay)`);
+  console.log(
+    `i18n: ${calls.size} literal keys checked against ${Object.keys(dict).length} merged ${name} entries (base + overlay)`,
+  );
 }
 if (errors.length) {
   console.error(errors.join("\n"));

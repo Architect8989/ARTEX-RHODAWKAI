@@ -63,6 +63,25 @@ const DICTIONARIES: Record<Exclude<Locale, "en">, () => Promise<{ default: Dicti
   de: () => import("./locales/de.json"),
 };
 
+// Fork overlay dictionaries (RhodawkAI governance keys: containment, scope
+// compiler, USD budget, allow_zero_cost, MCP policy, AGPL source card, slash
+// palette). They deliberately live OUTSIDE locales/*.json so those files stay
+// byte-identical to upstream BaaRai/ARTEX and upstream locale merges never
+// touch fork keys again. Each overlay is merged over its base dictionary at
+// load time (overlay wins), which also lets an overlay override an upstream
+// string for this fork.
+const OVERLAYS: Record<Exclude<Locale, "en">, () => Promise<{ default: Dictionary }>> = {
+  tr: () => import("./overlays/tr.json"),
+  es: () => import("./overlays/es.json"),
+  fr: () => import("./overlays/fr.json"),
+  id: () => import("./overlays/id.json"),
+  "pt-BR": () => import("./overlays/pt-BR.json"),
+  "zh-CN": () => import("./overlays/zh-CN.json"),
+  "zh-TW": () => import("./overlays/zh-TW.json"),
+  vi: () => import("./overlays/vi.json"),
+  de: () => import("./overlays/de.json"),
+};
+
 const INTL_LOCALES: Record<Locale, string> = {
   tr: "tr-TR",
   en: "en-US",
@@ -110,7 +129,15 @@ export const intlLocale = INTL_LOCALES[locale];
 async function loadDictionary(): Promise<Dictionary | null> {
   if (locale === "en") return {};
   try {
-    return (await DICTIONARIES[locale]()).default;
+    const base = (await DICTIONARIES[locale]()).default;
+    try {
+      const overlay = (await OVERLAYS[locale]()).default;
+      return { ...base, ...overlay };
+    } catch {
+      // A missing overlay is fine: the upstream base dictionary still covers
+      // every upstream key; only fork governance keys would fall back to English.
+      return base;
+    }
   } catch {
     return null;
   }

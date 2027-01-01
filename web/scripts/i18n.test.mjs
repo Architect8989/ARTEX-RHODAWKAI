@@ -330,8 +330,11 @@ test("only the active locale's dictionary is loaded", async () => {
   const { LOCALES } = (await load()).api;
   for (const { code: saved } of LOCALES.filter((l) => l.code !== "en")) {
     const { api, dictionaries } = await load({ saved });
-    assert.deepEqual(dictionaries, [`./locales/${saved}.json`]);
+    // The fork overlay loads alongside the upstream base dictionary and is
+    // merged over it (overlay wins), so a fork-only governance key translates.
+    assert.deepEqual(dictionaries, [`./locales/${saved}.json`, `./overlays/${saved}.json`]);
     assert.notEqual(api.t("Language"), "Language");
+    assert.notEqual(api.t("Add at least one allow pattern"), "Add at least one allow pattern");
   }
 });
 
