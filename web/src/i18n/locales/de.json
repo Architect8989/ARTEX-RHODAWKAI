@@ -3395,5 +3395,11 @@
   "Python PoC copied": "Python-PoC kopiert",
   "No Python script generated.": "Kein Python-Skript erzeugt.",
   "Shell PoC copied": "Shell-PoC kopiert",
-  "No shell script generated.": "Kein Shell-Skript erzeugt."
+  "No shell script generated.": "Kein Shell-Skript erzeugt.",
+  "Sync finished for the previous data source; {count} assets ingested in total": "Synchronisierung für die vorherige Datenquelle abgeschlossen; insgesamt {count} Assets eingelesen",
+  "The description, goal, category, and task-level rules already filled in will be replaced by the template's saved values. Built-in templates are seeded without rules: if the template's saved rule list is empty, any allow or block rules entered will be removed. Review the rules after selecting.": "Die bereits eingegebene Beschreibung, das Ziel, die Kategorie und die Regeln auf Aufgabenebene werden durch die gespeicherten Werte der Vorlage ersetzt. Integrierte Vorlagen werden ohne Regeln erstellt: Ist die gespeicherte Regelliste der Vorlage leer, werden eingegebene Allow- oder Block-Regeln entfernt. Überprüfe die Regeln nach der Auswahl.",
+  "The saved MCP URL was changed elsewhere to {url}. To overwrite it, enter the API key again.": "Die gespeicherte MCP-URL wurde anderswo in {url} geändert. Gib den API-Schlüssel erneut ein, um sie zu überschreiben.",
+  "The saved scope was changed elsewhere. Saving this draft overwrites it.": "Der gespeicherte Scope wurde anderswo geändert. Wenn du diesen Entwurf speicherst, wird er überschrieben.",
+  "Use the saved scope": "Gespeicherten Scope verwenden",
+  "Use the saved URL": "Gespeicherte URL verwenden"
 }
