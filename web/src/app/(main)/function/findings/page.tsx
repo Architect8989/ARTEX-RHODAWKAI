@@ -16,6 +16,7 @@ import {
   InfoIcon,
   SearchIcon,
   ShieldAlertIcon,
+  Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -25,6 +26,17 @@ import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -85,6 +97,8 @@ import {
   VERIFICATION_META,
   VERIFICATION_STATUSES,
 } from "./_components/findings-table";
+import { type BulkDeleteFindingVariables, invalidateBulkDeleteQueries } from "./_state/bulk-delete-invalidation";
+import { deleteFindingsInBatches } from "./_state/delete-finding-batches";
 import {
   createInitialFindingsPageState,
   DEFAULT_GROUP_PAGE,
@@ -223,6 +237,8 @@ export default function FindingsPage() {
   const retestFinding = retest.finding;
 
   const queryClient = useQueryClient();
+  const currentCompany = React.useRef(company);
+  currentCompany.current = company;
   const filterQuery = { severity, status, reportState, verificationStatus, vulnclass, query, sort, company, task };
 
   // The asset view's right-hand list = the flat list + a filter for the selected subtree, so both views share one list state.
@@ -556,7 +572,24 @@ export default function FindingsPage() {
     },
     onError: (e) => toast.error(t("Bulk update failed: {error}", { error: e.message })),
   });
-  const bulkBusy = bulkUpdate.isPending;
+
+  const bulkDelete = useMutation({
+    mutationFn: ({ ids }: BulkDeleteFindingVariables) =>
+      deleteFindingsInBatches(ids, api.bulkDeleteFindings, (batch) => {
+        dispatch({ type: "selection/changed", ids: batch, selected: false });
+      }),
+    onSuccess: (result) => {
+      if (result.error) {
+        toast.error(t("Bulk delete failed: {error}", { error: (result.error as Error).message }));
+      }
+      if (result.processed.length > 0) {
+        toast.success(t("Deleted {count} findings", { count: result.deleted }));
+      }
+    },
+    onSettled: async (_result, _error, variables) =>
+      invalidateBulkDeleteQueries(queryClient, variables, currentCompany.current),
+  });
+  const bulkBusy = bulkUpdate.isPending || bulkDelete.isPending;
   const applyBulkStatus = (next: FindingStatus) => {
     if (selectedIds.size === 0 || bulkBusy) return;
     bulkUpdate.mutate({ status: next });
@@ -564,6 +597,11 @@ export default function FindingsPage() {
   const applyBulkReportState = (next: FindingReportState) => {
     if (selectedIds.size === 0 || bulkBusy) return;
     bulkUpdate.mutate({ reportState: next });
+  };
+
+  const deleteSelectedFindings = () => {
+    if (selectedIds.size === 0 || bulkBusy) return;
+    bulkDelete.mutate({ ids: [...selectedIds], companyId: company });
   };
 
   // Inline editable buffer: the expanded row's name/category/severity, initialized from the row on expand and cleared on collapse.
@@ -995,6 +1033,29 @@ export default function FindingsPage() {
                     ))}
                   </SelectContent>
                 </Select>
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button size="sm" variant="destructive" disabled={bulkBusy}>
+                      <Trash2Icon /> {t("Delete")}
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>
+                        {t("Delete {count} selected findings?", { count: selectedIds.size })}
+                      </AlertDialogTitle>
+                      <AlertDialogDescription>
+                        {t(
+                          "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.",
+                        )}
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+                      <AlertDialogAction onClick={() => void deleteSelectedFindings()}>{t("Delete")}</AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
               </div>
             )}
             <Button size="sm" variant="outline" onClick={() => dispatch({ type: "exportOpened" })}>

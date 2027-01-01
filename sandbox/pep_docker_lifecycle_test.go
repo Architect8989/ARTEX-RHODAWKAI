@@ -68,7 +68,7 @@ func TestDockerBackendPEPLifecycle(t *testing.T) {
 			// reach the direct-to-PEP leg (:3129).
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": map[string]string{}})
 		case r.URL.Path == "/networks" && r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}},{"Name":"capture-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.31.7.0/24"}]}}]`))
 		case strings.HasPrefix(r.URL.Path, "/networks/") && strings.HasSuffix(r.URL.Path, "/connect"):
 			var body struct {
 				Container string `json:"Container"`
@@ -291,7 +291,7 @@ func TestDockerBackendPEPDisabledKeepsLegacyBehavior(t *testing.T) {
 			// reach the direct-to-PEP leg (:3129).
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": map[string]string{}})
 		case r.URL.Path == "/networks":
-			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}},{"Name":"capture-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.31.7.0/24"}]}}]`))
 		case strings.HasSuffix(r.URL.Path, "/connect"):
 			var body struct {
 				Container string `json:"Container"`
@@ -410,7 +410,7 @@ func TestDockerBackendPEPDirsLocalVsHostAudit(t *testing.T) {
 			// reach the direct-to-PEP leg (:3129).
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": map[string]string{}})
 		case r.URL.Path == "/networks":
-			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}},{"Name":"capture-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.31.7.0/24"}]}}]`))
 		case strings.HasSuffix(r.URL.Path, "/connect"):
 			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/containers/create":
@@ -544,7 +544,7 @@ func TestDockerBackendPEPProxyDNSGVisor(t *testing.T) {
 				// dialers can reach the direct-to-PEP leg (:3129).
 				_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": map[string]string{}})
 			case r.URL.Path == "/networks":
-				_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+				_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}},{"Name":"capture-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.31.7.0/24"}]}}]`))
 			case strings.HasSuffix(r.URL.Path, "/connect"):
 				w.WriteHeader(http.StatusNoContent)
 			case r.URL.Path == "/containers/create":

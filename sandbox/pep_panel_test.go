@@ -12,27 +12,27 @@ import (
 )
 
 func TestPanelPEPProxyRegistry(t *testing.T) {
-	t.Cleanup(func() { RecordPanelPEPProxy("9", ""); RecordPanelPEPProxy("retest-3", "") })
+	t.Cleanup(func() { RecordPanelPEPProxy("9", "", ""); RecordPanelPEPProxy("retest-3", "", "") })
 
-	RecordPanelPEPProxy("9", "http://artex-egress-9:3128")
+	RecordPanelPEPProxy("9", "http://artex-egress-9:3128", "")
 	if got := PanelPEPProxyURL("9"); got != "http://artex-egress-9:3128" {
 		t.Fatalf("PanelPEPProxyURL(9) = %q", got)
 	}
 	// Retest sandboxes run agent tools under the same containment: their
 	// runner identity (retest-<conversation>) binds endpoints too.
-	RecordPanelPEPProxy("retest-3", "http://artex-egress-retest-3:3128")
+	RecordPanelPEPProxy("retest-3", "http://artex-egress-retest-3:3128", "")
 	if got := PanelPEPProxyURL("retest-3"); got != "http://artex-egress-retest-3:3128" {
 		t.Fatalf("PanelPEPProxyURL(retest-3) = %q", got)
 	}
 	// An empty URL clears the binding: a runner that stopped provisioning the
 	// PEP must fail the dialers closed again, not keep a stale endpoint.
-	RecordPanelPEPProxy("retest-3", "")
+	RecordPanelPEPProxy("retest-3", "", "")
 	if got := PanelPEPProxyURL("retest-3"); got != "" {
 		t.Fatalf("an empty report must clear the binding, got %q", got)
 	}
 	// Invalid task IDs are never recorded (tool input cannot plant bindings).
-	RecordPanelPEPProxy("../evil", "http://artex-egress-666:3128")
-	RecordPanelPEPProxy("", "http://artex-egress-666:3128")
+	RecordPanelPEPProxy("../evil", "http://artex-egress-666:3128", "")
+	RecordPanelPEPProxy("", "http://artex-egress-666:3128", "")
 	if got := PanelPEPProxyURL("../evil"); got != "" || PanelPEPProxyURL("") != "" {
 		t.Fatalf("invalid task IDs must not bind endpoints: %q / %q", PanelPEPProxyURL("../evil"), PanelPEPProxyURL(""))
 	}
@@ -53,14 +53,18 @@ func TestPEPModeEnabledFlag(t *testing.T) {
 func TestPEPPanelProxyURLShape(t *testing.T) {
 	got := PEPPanelProxyURL("9")
 	host, port, ok := ParseHTTPProxyHostPort(got)
-	if !ok || host != ProxyName("9") || port != DefaultCaptureDirectPort {
-		t.Fatalf("PEPPanelProxyURL(9) = %q, want http://%s:%d", got, ProxyName("9"), DefaultCaptureDirectPort)
+	if !ok || host != ProxyName("9") || port != DefaultPanelDialPort {
+		t.Fatalf("PEPPanelProxyURL(9) = %q, want http://%s:%d", got, ProxyName("9"), DefaultPanelDialPort)
 	}
-	// The panel endpoint is the direct-to-PEP leg (:3129), NEVER the capture
-	// chain entry (:3128): a :3128 dial would bounce panel-side WebFetch
-	// traffic back into the panel's own recording proxy.
-	if port == DefaultProxyPort {
-		t.Fatalf("PEPPanelProxyURL(9) must not name the :3128 capture entry leg")
+	// The panel endpoint is the authenticated panel-dial leg (:3130), NEVER
+	// the capture chain entry (:3128) — a :3128 dial would bounce panel-side
+	// WebFetch traffic back into the panel's own recording proxy — and never
+	// the :3129 direct leg the recording proxy itself calls back into. The
+	// :3130 CONNECT authenticates with the per-task panel-dial token (the
+	// upstream v0.7.3 panel-dial channel) and chains into
+	// artex-pep-<task>:8080.
+	if port == DefaultProxyPort || port == DefaultCaptureDirectPort {
+		t.Fatalf("PEPPanelProxyURL(9) must not name the :3128 capture entry or :3129 direct leg")
 	}
 	if _, _, err := net.SplitHostPort(net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
 		t.Fatalf("endpoint host:port does not parse: %v", err)

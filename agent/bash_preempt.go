@@ -9,6 +9,7 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Rhodawk-AI/platform/sandbox"
 )
 
 // BashLoopSession is the per-call handle the worker receives when a Bash tool
@@ -52,6 +53,7 @@ func bashLoopHooksFrom(ctx context.Context) (BashLoopHooks, bool) {
 type bashSandboxExecMeta struct {
 	callToken string
 	execID    string
+	tunnels   *[]sandbox.Tunnel // the tunnels of the task from now on (routePivots)
 }
 
 type bashSandboxExecMetaKey struct{}

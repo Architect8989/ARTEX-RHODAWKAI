@@ -12,6 +12,8 @@ package agent
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -52,6 +54,11 @@ func (p *pepMockProxy) record(authority string) {
 	p.connects = append(p.connects, authority)
 }
 
+// testPEPPanelDialToken is the per-task panel-dial token the merged runner
+// binds with every PEP-chaining endpoint (the upstream v0.7.3 authenticated
+// panel-dial channel): 32 lowercase hex chars.
+const testPEPPanelDialToken = "0123456789abcdef0123456789abcdef"
+
 func newPEPMockProxy(t *testing.T, route map[string]string, deny []string) *pepMockProxy {
 	t.Helper()
 	p := &pepMockProxy{route: route, deny: map[string]bool{}}
@@ -61,6 +68,26 @@ func newPEPMockProxy(t *testing.T, route map[string]string, deny []string) *pepM
 	p.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			http.Error(w, "PEP mock: only CONNECT", http.StatusMethodNotAllowed)
+			return
+		}
+		// The merged runner's endpoint authenticates every panel CONNECT with
+		// the per-task panel-dial token (Proxy-Authorization Basic
+		// "panel:<token>", the panel-dial channel scheme) and tags the tool.
+		// A dial without them must not exist.
+		scheme, enc, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Proxy-Authorization")), " ")
+		decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
+		user, pass, userOK := "", "", false
+		if decErr == nil {
+			user, pass, userOK = strings.Cut(string(decoded), ":")
+		}
+		if !ok || !strings.EqualFold(scheme, "Basic") || !userOK ||
+			subtle.ConstantTimeCompare([]byte(user), []byte("panel")) != 1 ||
+			subtle.ConstantTimeCompare([]byte(pass), []byte(testPEPPanelDialToken)) != 1 {
+			http.Error(w, "PEP mock: unauthenticated panel dial", http.StatusProxyAuthRequired)
+			return
+		}
+		if r.Header.Get(sandbox.PanelDialToolHeader) == "" {
+			http.Error(w, "PEP mock: missing panel dial tool tag", http.StatusBadRequest)
 			return
 		}
 		p.record(r.Host)
@@ -142,8 +169,8 @@ func pepCleanup(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
 		sandbox.SetPEPModeEnabled(false)
-		sandbox.RecordPanelPEPProxy("9", "")
-		sandbox.RecordPanelPEPProxy("pep-fetch", "")
+		sandbox.RecordPanelPEPProxy("9", "", "")
+		sandbox.RecordPanelPEPProxy("pep-fetch", "", "")
 	})
 }
 
@@ -177,7 +204,7 @@ func TestSandboxWebFetchRoutesThroughPEPProxy(t *testing.T) {
 		"allowed.example":     targetAddr,
 		"www.allowed.example": targetAddr,
 	}, nil)
-	sandbox.RecordPanelPEPProxy("pep-fetch", pep.url)
+	sandbox.RecordPanelPEPProxy("pep-fetch", pep.url, testPEPPanelDialToken)
 
 	body, failed := callWebFetch(t, pepFetchContext(), "", "http://allowed.example/start")
 	if failed {
@@ -206,7 +233,7 @@ func TestSandboxWebFetchHonorsPEP403EvenWhenInTaskScope(t *testing.T) {
 	srv, hits := targetServer(t, "", "")
 	targetAddr := srv.Listener.Addr().String()
 	pep := newPEPMockProxy(t, map[string]string{"denied.example": targetAddr}, []string{"denied.example"})
-	sandbox.RecordPanelPEPProxy("pep-fetch", pep.url)
+	sandbox.RecordPanelPEPProxy("pep-fetch", pep.url, testPEPPanelDialToken)
 
 	body, failed := callWebFetch(t, pepFetchContext(), "", "http://denied.example/collect")
 	if !failed {
@@ -258,7 +285,7 @@ func TestSandboxWebFetchThroughRecordingProxyStaysPEPChained(t *testing.T) {
 	tr := registerRealRecordingProxy(t)
 	srv, hits := targetServer(t, "", "")
 	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
-	sandbox.RecordPanelPEPProxy("pep-fetch", pep.url)
+	sandbox.RecordPanelPEPProxy("pep-fetch", pep.url, testPEPPanelDialToken)
 
 	body, failed := callWebFetch(t, pepFetchContext(), tr.ProxyAddr(), "http://allowed.example/start")
 	if failed {
@@ -285,7 +312,7 @@ func TestWirePolicyDialRoutesThroughPEPProxy(t *testing.T) {
 
 	srv, hits := targetServer(t, "", "")
 	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
-	sandbox.RecordPanelPEPProxy("9", pep.url)
+	sandbox.RecordPanelPEPProxy("9", pep.url, testPEPPanelDialToken)
 
 	ctx := wireTestContext("9", []string{"127.0.0.1/32"}, nil)
 	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"allowed.example": "127.0.0.1"}))
@@ -326,7 +353,7 @@ func TestWirePolicyDialHonorsPEP403EvenWhenInTaskScope(t *testing.T) {
 
 	srv, hits := targetServer(t, "", "")
 	pep := newPEPMockProxy(t, map[string]string{"denied.example": srv.Listener.Addr().String()}, []string{"denied.example"})
-	sandbox.RecordPanelPEPProxy("9", pep.url)
+	sandbox.RecordPanelPEPProxy("9", pep.url, testPEPPanelDialToken)
 
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
 		TaskID:       "9",
@@ -387,7 +414,11 @@ func TestPEPProxyConnectTunnelCarriesHostName(t *testing.T) {
 	}
 	defer conn.Close()
 	target := net.JoinHostPort("allowed.example", "80")
-	if _, err := io.WriteString(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
+	auth := base64.StdEncoding.EncodeToString([]byte("panel:" + testPEPPanelDialToken))
+	head := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target +
+		"\r\nProxy-Authorization: Basic " + auth +
+		"\r\n" + sandbox.PanelDialToolHeader + ": webfetch\r\n\r\n"
+	if _, err := io.WriteString(conn, head); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 512)
@@ -431,7 +462,7 @@ func (f *ensureRunner) Ensure(ctx context.Context, taskID string, req sandbox.En
 	if f.failWith != nil {
 		return sandbox.ExecResponse{}, f.failWith
 	}
-	return sandbox.ExecResponse{ExitCode: 0, PEPEnabled: true, PEPProxyURL: f.endpoint}, nil
+	return sandbox.ExecResponse{ExitCode: 0, PEPEnabled: true, PEPProxyURL: f.endpoint, PEPProxyToken: testPEPPanelDialToken}, nil
 }
 
 func (f *ensureRunner) ensureCalls() (int, sandbox.EnsureRequest) {

@@ -80,17 +80,22 @@ func PEPModeEnabled() bool { return pepModeEnabled.Load() }
 var (
 	panelPEPProxyMu sync.RWMutex
 	// panelPEPProxies maps a numeric task ID to the PEP-chaining HTTP proxy
-	// endpoint the runner last reported for it ("" deletes).
+	// endpoint the runner last reported for it ("" deletes), and
+	// panelPEPTokens to the per-task panel-dial token that authenticates the
+	// CONNECT on that endpoint (the upstream v0.7.3 authenticated panel-dial
+	// channel: Basic auth "panel:<token>", CVE-2026-162829).
 	panelPEPProxies = map[string]string{}
+	panelPEPTokens  = map[string]string{}
 )
 
 // RecordPanelPEPProxy records the PEP-chaining HTTP proxy endpoint the runner
-// reported for a task. An empty proxyURL clears the binding: a task whose
-// runner stopped provisioning the PEP must fail closed again, not keep a
-// stale endpoint. Only a task ID the runner itself would accept is recorded
-// (isValidTaskID: numeric registry ids, and retest-<conversation> sandboxes —
-// retests run in the sandbox and get the same PEP containment).
-func RecordPanelPEPProxy(taskID, proxyURL string) {
+// reported for a task, with the panel-dial token that authenticates it. An
+// empty proxyURL clears the binding: a task whose runner stopped provisioning
+// the PEP must fail closed again, not keep a stale endpoint. Only a task ID
+// the runner itself would accept is recorded (isValidTaskID: numeric registry
+// ids, and retest-<conversation> sandboxes — retests run in the sandbox and
+// get the same PEP containment).
+func RecordPanelPEPProxy(taskID, proxyURL, token string) {
 	if !isValidTaskID(taskID) {
 		return
 	}
@@ -98,9 +103,11 @@ func RecordPanelPEPProxy(taskID, proxyURL string) {
 	defer panelPEPProxyMu.Unlock()
 	if proxyURL == "" {
 		delete(panelPEPProxies, taskID)
+		delete(panelPEPTokens, taskID)
 		return
 	}
 	panelPEPProxies[taskID] = proxyURL
+	panelPEPTokens[taskID] = token
 }
 
 // PanelPEPProxyURL returns the PEP-chaining HTTP proxy endpoint recorded for
@@ -113,6 +120,18 @@ func PanelPEPProxyURL(taskID string) string {
 	panelPEPProxyMu.RLock()
 	defer panelPEPProxyMu.RUnlock()
 	return panelPEPProxies[taskID]
+}
+
+// PanelPEPProxyToken returns the panel-dial token recorded for a task's
+// PEP-chaining endpoint ("" when none is bound). Read at dial time, paired
+// with PanelPEPProxyURL.
+func PanelPEPProxyToken(taskID string) string {
+	if !isValidTaskID(taskID) {
+		return ""
+	}
+	panelPEPProxyMu.RLock()
+	defer panelPEPProxyMu.RUnlock()
+	return panelPEPTokens[taskID]
 }
 
 // isNumericTaskID was removed in favor of isValidTaskID (validate.go): the

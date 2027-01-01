@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -612,7 +614,7 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	// instead of re-registering, and so accounts this run registers get saved back.
 	if creds := t.taskCredentialOverview(); creds != nil {
 		out["task_credentials"] = creds
-		out["task_credentials_note"] = "test accounts for this task (metadata only; passwords are withheld from the overview); when testing an endpoint on a listed domain, call list_task_credentials(domain=...) to retrieve the password for that matching domain only — NEVER send credentials to a different or unrelated domain; entries with has_password=false mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
+		out["task_credentials_note"] = "test accounts for this task (metadata only; passwords are withheld from the overview); when testing an endpoint on a listed domain, call list_task_credentials(domain=...) to retrieve the password for that matching domain only — NEVER send credentials to a different or unrelated domain; entries with has_password=false and no secret_kinds mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
 	return out
 }
@@ -1126,7 +1128,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			} else {
 				withOlderCaps = t.withOlderCapabilities(factNodes)
 			}
-			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded), history)
+			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded, t.olderSurfaceFacts(factNodes)), history)
 		}
 		chains, allChains := selectUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history, func(room int) []UnlockedChain {
 			return variantSweeps(chainFacts, vulnNodes, activeIntents, history, room,
@@ -1134,6 +1136,16 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		})
 		if len(chains) > 0 {
 			out["unlocked_chains"] = chains
+		}
+		if expgraphEnabled() {
+			gapFacts := chainFacts
+			if factTruncated {
+				gapFacts = t.withAllGadgets(chainFacts, og.coldNodes)
+			}
+			offered := offeredChains(allChains, chainFacts, vulnNodes, history)
+			if gaps := gapChains(gapFacts, vulnNodes, activeIntents, offered, history); len(gaps) > 0 {
+				out["gap_chains"] = gaps
+			}
 		}
 		if state := t.attackState(ctx, nil).overview(); state != nil {
 			out["attack_state"] = state
@@ -2377,6 +2389,83 @@ func (t *ToolSet) validTaskAssetsHint() string {
 	return formatFetchedTaskAssetsHint(assets, fetchedAny, fetchedFull)
 }
 
+// workspacePathPrefix matches /workspace/main or /workspace/i<N> prefixes in
+// intent summaries so each workspace reference is inspected independently,
+// including multiple references joined by commas, semicolons, pipes, or brackets.
+var workspacePathPrefix = regexp.MustCompile(`/workspace/(?:main|i[0-9]+)`)
+
+func isWorkspaceLeftDelim(c byte) bool {
+	return strings.IndexByte(" \t\r\n\f\v`'\"([{=,;|:>", c) >= 0
+}
+
+func isWorkspaceRightDelim(c byte) bool {
+	return strings.IndexByte(" \t\r\n\f\v`'\"])},;|:>", c) >= 0
+}
+
+func isWorkspaceTrailPunct(c byte) bool {
+	return strings.IndexByte(".,:;!?", c) >= 0
+}
+
+func isTaskUploadWorkspacePath(raw string) bool {
+	if strings.ContainsRune(raw, '\\') {
+		return false
+	}
+	if slices.Contains(strings.Split(raw, "/"), "..") {
+		return false
+	}
+	clean := path.Clean(raw)
+	return clean == "/workspace/main/uploads" || strings.HasPrefix(clean, "/workspace/main/uploads/")
+}
+
+func containsPrivateIntentWorkspace(summary string) bool {
+	rawMatches := workspacePathPrefix.FindAllStringIndex(summary, -1)
+	matches := make([][2]int, 0, len(rawMatches))
+	for _, loc := range rawMatches {
+		if loc[0] == 0 || isWorkspaceLeftDelim(summary[loc[0]-1]) {
+			matches = append(matches, [2]int{loc[0], loc[1]})
+		}
+	}
+	for i, loc := range matches {
+		start, prefixEnd := loc[0], loc[1]
+		if prefixEnd == len(summary) || summary[prefixEnd] != '/' {
+			// Bare /workspace/main or /workspace/i<N>: require a right boundary
+			// so /workspace/main.go or /workspace/i42.bak are not treated as dirs.
+			if prefixEnd < len(summary) {
+				next := summary[prefixEnd]
+				if !isWorkspaceRightDelim(next) {
+					if !isWorkspaceTrailPunct(next) || (prefixEnd+1 < len(summary) && !isWorkspaceRightDelim(summary[prefixEnd+1])) {
+						continue
+					}
+				}
+			}
+			return true
+		}
+		// Extend through the path until whitespace, quote/closing bracket, or
+		// the start of the next /workspace/... reference.
+		end := prefixEnd
+		limit := len(summary)
+		if i+1 < len(matches) {
+			limit = matches[i+1][0]
+		}
+		for end < limit && strings.IndexByte(" \t\r\n\f\v`'\"])}", summary[end]) < 0 {
+			end++
+		}
+		// Strip sentence-ending punctuation without stripping path dot segments ("." or "..").
+		trimmed := summary[start:end]
+		for len(trimmed) > 0 && isWorkspaceTrailPunct(trimmed[len(trimmed)-1]) {
+			if trimmed[len(trimmed)-1] == '.' && (strings.HasSuffix(trimmed, "/.") || strings.HasSuffix(trimmed, "/..")) {
+				break
+			}
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		if isTaskUploadWorkspacePath(trimmed) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
 // Constraint: an intent may anchor only on confirmed knowledge — every parent_id must
 // be an existing fact/finding node (cannot attach to other intents/goals/hints). Leave
@@ -2386,6 +2475,9 @@ func (t *ToolSet) validTaskAssetsHint() string {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
+	}
+	if containsPrivateIntentWorkspace(it.Summary) {
+		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use /workspace/main/uploads/<file> for uploaded task files, ../shared/<file> for shared task files, or remove the private path from the worker instructions")
 	}
 	anchors, err := parseIntentAssetIDs(it.AssetIDs)
 	if err != nil {
@@ -3378,6 +3470,7 @@ type factItem struct {
 	TestedAssetIDs   []json.RawMessage     `json:"tested_asset_ids"`
 	Grants           []capabilityGrant     `json:"grants"`            // see grantFromFact
 	ProjectInvariant string                `json:"project_invariant"` // one of projectInvariantKinds
+	FunctionalGadget string                `json:"functional_gadget"` // one of gadgetKinds
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -3614,6 +3707,12 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if it.ProjectInvariant != "" {
 		payload["subtype"], payload["invariant_kind"] = db.FactSubtypeProjectInvariant, it.ProjectInvariant
 	}
+	if err := checkFunctionalGadget(it.FunctionalGadget, it.ProjectInvariant); err != nil {
+		return 0, factNegationAudit{}, err
+	}
+	if it.FunctionalGadget != "" {
+		payload["subtype"], payload["gadget_kind"] = db.FactSubtypeFunctionalGadget, it.FunctionalGadget
+	}
 	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
 		if strings.TrimSpace(value) == "" {
 			continue
@@ -3711,14 +3810,19 @@ func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, sco
 // intent, set by SetOwnerNode), or 0 when the owner node is not an intent
 // (planner: the task root) or unknown.
 func (t *ToolSet) runningIntent() int64 {
+	id, _ := t.runningIntentContext(context.Background())
+	return id
+}
+
+func (t *ToolSet) runningIntentContext(ctx context.Context) (int64, error) {
 	if t.ts == nil || t.ownerNode <= 0 {
-		return 0
+		return 0, nil
 	}
-	node, err := t.ts.GetNode(t.ownerNode)
+	node, err := t.ts.GetNodeContext(ctx, t.ownerNode)
 	if err != nil || node == nil || node.Kind != db.KindIntent {
-		return 0
+		return 0, err
 	}
-	return node.ID
+	return node.ID, nil
 }
 
 func (t *ToolSet) recordFact() actool.CoreTool {
