@@ -70,6 +70,9 @@ const (
 	// The structured verifier input block is bounded like the other JSON
 	// request payloads (64 KiB body cap discipline).
 	platformVerifierMaxBytes = 64 << 10
+	// Metadata-only traffic-binding references forwarded to the validator
+	// (§2.5 redaction discipline: ids/roles only, never snapshot content).
+	validationTrafficBindingLimit = 20
 )
 
 // FindingValidatorConfig wires POST /api/exploration/findings/{id}/validate.
@@ -157,18 +160,33 @@ func writeReportNotReady(w http.ResponseWriter, reasons []string) {
 // findingValidatorEnv is the REDACTED child environment: a fixed allowlist
 // built from scratch — os.Environ() is NEVER forwarded, so the DB DSN, JWT
 // key, ARTEX_RUNNER_TOKEN, LLM API keys and everything else the server
-// process carries are structurally absent from the validator process.
-func findingValidatorEnv(path, validatorRoot, session, tmpDir string) []string {
-	return []string{
+// process carries are structurally absent from the validator process. The
+// `forward` map carries the ONLY image-provided values the DOM-XSS verifier
+// needs: PLAYWRIGHT_BROWSERS_PATH (the shared single-Chromium directory,
+// /opt/ms-playwright in the image) and ARTEX_VALIDATOR_TIMEOUT (the numeric
+// whole-seconds budget that also bounds the browser sweep). Both are
+// non-secret infrastructure values; everything else stays out. HOME keeps
+// pointing at the 0700 session dir and XDG_CACHE_HOME at the session tmp so
+// Chromium's per-user cache and singleton locks are writable under any UID
+// and cannot collide between concurrent validations.
+func findingValidatorEnv(path, validatorRoot, session, tmpDir string, forward map[string]string) []string {
+	env := []string{
 		"PATH=" + path,
 		"HOME=" + session,
 		"TMPDIR=" + tmpDir,
+		"XDG_CACHE_HOME=" + tmpDir,
 		"PYTHONPATH=" + validatorRoot,
 		"PYTHONNOUSERSITE=1",
 		"PYTHONDONTWRITEBYTECODE=1",
 		"LC_ALL=C.UTF-8",
 		"LANG=C.UTF-8",
 	}
+	for _, key := range []string{"PLAYWRIGHT_BROWSERS_PATH", "ARTEX_VALIDATOR_TIMEOUT"} {
+		if v, ok := forward[key]; ok && strings.TrimSpace(v) != "" {
+			env = append(env, key+"="+v)
+		}
+	}
+	return env
 }
 
 // validatorVerdict is the strict on-the-wire verdict contract: every field
@@ -300,7 +318,7 @@ func corsHeadValues(respHead string) (acao string, acacTrue bool) {
 // Access-Control-Allow-Credentials:true without bound traffic, and a CORS
 // finding without bound proof traffic runs Gate A with no acao at all
 // (kill — fail closed).
-func buildValidatorFindingJSON(f *db.DBFinding, evidenceURL string, structured map[string]any, corsProof corsProofInput) ([]byte, error) {
+func buildValidatorFindingJSON(f *db.DBFinding, evidenceURL string, structured map[string]any, corsProof corsProofInput, bindings []map[string]any) ([]byte, error) {
 	m := make(map[string]any, 16)
 	// 1) structured verifier input (oob payloads/interactions, markers, ...).
 	for k, v := range structured {
@@ -329,7 +347,52 @@ func buildValidatorFindingJSON(f *db.DBFinding, evidenceURL string, structured m
 			}
 		}
 	}
+	// 4) bound traffic rows (finding_traffic_bindings), metadata only — the
+	// ids/roles/positions let the validator's hash-chained evidence record
+	// reference exactly the snapshots the finding is bound to. The snapshots'
+	// request/response heads stay in Postgres behind their own access
+	// controls and are deliberately NOT forwarded: they can carry credentials
+	// (Cookie, Authorization), and the §2.5 redaction contract forbids
+	// forwarding anything secret into a subprocess environment.
+	if len(bindings) > 0 {
+		m["traffic_bindings"] = bindings
+	}
 	return json.Marshal(m)
+}
+
+// findingTrafficBindingsForValidation lists the finding's bound traffic rows
+// as metadata-only references for the validator's evidence record. Bounded to
+// the first validationTrafficBindingLimit rows (a finding never needs more
+// for provenance, and the stdin payload stays small); a read failure is
+// logged and yields nil — the binding references are provenance metadata, so
+// a transient read problem must not break validation (the gates themselves
+// never depended on them).
+func (s *Server) findingTrafficBindingsForValidation(ctx context.Context, findingID int64) []map[string]any {
+	if s.m == nil || s.m.pg == nil {
+		return nil
+	}
+	ft, err := s.m.pg.GetFindingTraffic(ctx, findingID)
+	if err != nil {
+		log.Printf("[validation] finding %d: listing traffic bindings failed (continuing without them): %v", findingID, err)
+		return nil
+	}
+	if ft == nil || len(ft.Bindings) == 0 {
+		return nil
+	}
+	bound := ft.Bindings
+	if len(bound) > validationTrafficBindingLimit {
+		bound = bound[:validationTrafficBindingLimit]
+	}
+	out := make([]map[string]any, 0, len(bound))
+	for _, b := range bound {
+		out = append(out, map[string]any{
+			"id":          b.ID,
+			"snapshot_id": b.SnapshotID,
+			"role":        b.Role,
+			"position":    b.Position,
+		})
+	}
+	return out
 }
 
 // corsProofInput carries the Gate A inputs derived from the finding's bound
@@ -447,7 +510,8 @@ func (s *Server) runFindingValidation(ctx context.Context, cfg FindingValidatorC
 	}
 
 	structured := extractPlatformVerifierInput(f.Evidence)
-	findingJSON, err := buildValidatorFindingJSON(f, evidenceURL, structured, corsProof)
+	findingJSON, err := buildValidatorFindingJSON(f, evidenceURL, structured, corsProof,
+		s.findingTrafficBindingsForValidation(ctx, f.ID))
 	if err != nil {
 		return nil, validationErr(http.StatusInternalServerError, validationCodeFailed,
 			"finding JSON could not be built")
@@ -488,7 +552,10 @@ func (s *Server) runFindingValidation(ctx context.Context, cfg FindingValidatorC
 		}
 		argv = append(argv, "--scope-manifest", manifestPath)
 	}
-	env := findingValidatorEnv(os.Getenv("PATH"), cfg.ValidatorRoot, session, tmpDir)
+	env := findingValidatorEnv(os.Getenv("PATH"), cfg.ValidatorRoot, session, tmpDir, map[string]string{
+		"PLAYWRIGHT_BROWSERS_PATH": os.Getenv("PLAYWRIGHT_BROWSERS_PATH"),
+		"ARTEX_VALIDATOR_TIMEOUT":  os.Getenv("ARTEX_VALIDATOR_TIMEOUT"),
+	})
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

@@ -80,7 +80,10 @@ func TestFindingValidatorEnvRedaction(t *testing.T) {
 	t.Setenv("ARTEX_PG_DSN", "postgres://secret@db/artex")
 	t.Setenv("OPENAI_API_KEY", "sk-secret")
 	t.Setenv("JWT_SECRET", "jwt-secret")
-	env := findingValidatorEnv("/usr/bin:/bin", "/opt/validation", "/sessions/v1", "/sessions/v1/tmp")
+	env := findingValidatorEnv("/usr/bin:/bin", "/opt/validation", "/sessions/v1", "/sessions/v1/tmp", map[string]string{
+		"PLAYWRIGHT_BROWSERS_PATH": "/opt/ms-playwright",
+		"ARTEX_VALIDATOR_TIMEOUT":  "60",
+	})
 	joined := "\x00" + strings.Join(env, "\x00") + "\x00"
 	for _, secret := range []string{"ARTEX_RUNNER_TOKEN", "ARTEX_PG_DSN", "OPENAI_API_KEY", "JWT_SECRET", "secret-runner-token", "sk-secret", "postgres://secret"} {
 		if strings.Contains(joined, secret) {
@@ -89,8 +92,11 @@ func TestFindingValidatorEnvRedaction(t *testing.T) {
 	}
 	want := []string{
 		"PATH=/usr/bin:/bin", "HOME=/sessions/v1", "TMPDIR=/sessions/v1/tmp",
-		"PYTHONPATH=/opt/validation", "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1",
+		"XDG_CACHE_HOME=/sessions/v1/tmp", "PYTHONPATH=/opt/validation",
+		"PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1",
 		"LC_ALL=C.UTF-8", "LANG=C.UTF-8",
+		// The two forwarded image-provided infrastructure values.
+		"PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright", "ARTEX_VALIDATOR_TIMEOUT=60",
 	}
 	if len(env) != len(want) {
 		t.Fatalf("env = %v, want exactly %v", env, want)
@@ -107,7 +113,7 @@ func TestBuildValidatorFindingJSON(t *testing.T) {
 	// from the bound proof head.
 	f := &db.DBFinding{ID: 7, VulnClass: "CORS", Name: "n", Severity: "high",
 		Summary: "s", Evidence: `{"platform_verifier":{"acao":"https://evil","acac":"true","oob_payloads":{"x":1}}}`}
-	body, err := buildValidatorFindingJSON(f, "https://api.target.com/x", extractPlatformVerifierInput(f.Evidence), corsProofInput{hasProof: true, acao: "*", acacTrue: false})
+	body, err := buildValidatorFindingJSON(f, "https://api.target.com/x", extractPlatformVerifierInput(f.Evidence), corsProofInput{hasProof: true, acao: "*", acacTrue: false}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +135,7 @@ func TestBuildValidatorFindingJSON(t *testing.T) {
 	}
 	// Without any bound proof, a CORS finding must present NO acao at all
 	// (Gate A kills on acao=None — fail closed, no reporter claim can change it).
-	body, err = buildValidatorFindingJSON(f, "", nil, corsProofInput{})
+	body, err = buildValidatorFindingJSON(f, "", nil, corsProofInput{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +146,75 @@ func TestBuildValidatorFindingJSON(t *testing.T) {
 	}
 	if _, ok := m["acac"]; ok {
 		t.Errorf("unproven CORS finding must not carry acac, got %v", m["acac"])
+	}
+}
+
+func TestFindingValidatorEnvOmitsUnsetForwardedValues(t *testing.T) {
+	// A deployment without the image-provided values (bare metal, no browser
+	// install) forwards nothing: the validator env stays the fixed nine-entry
+	// allowlist and never carries empty PLAYWRIGHT_BROWSERS_PATH/ARTEX_...
+	// entries that would confuse the child.
+	env := findingValidatorEnv("/usr/bin:/bin", "/opt/validation", "/sessions/v1", "/sessions/v1/tmp", map[string]string{
+		"PLAYWRIGHT_BROWSERS_PATH": "   ",
+		"ARTEX_VALIDATOR_TIMEOUT":  "",
+	})
+	for _, key := range []string{"PLAYWRIGHT_BROWSERS_PATH=", "ARTEX_VALIDATOR_TIMEOUT="} {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key) {
+				t.Errorf("blank forwarded value must be omitted, got %q in %v", kv, env)
+			}
+		}
+	}
+	// Unknown or secret-named keys in the forward map are structurally
+	// impossible: the allowlist iterates a fixed key list.
+	env = findingValidatorEnv("/usr/bin:/bin", "/opt/validation", "/sessions/v1", "/sessions/v1/tmp", map[string]string{
+		"OPENAI_API_KEY": "sk-secret",
+	})
+	if strings.Contains(strings.Join(env, "\x00"), "sk-secret") {
+		t.Fatalf("forward map leaked a non-allowlisted key: %v", env)
+	}
+}
+
+func TestBuildValidatorFindingJSONTrafficBindings(t *testing.T) {
+	// A DOM-XSS finding with bound traffic rows forwards metadata-only
+	// references (id/snapshot_id/role/position) — never request/response
+	// heads, which can carry credentials (§2.5 redaction contract).
+	f := &db.DBFinding{ID: 42, VulnClass: "XSS", Name: "DOM XSS via fragment",
+		Severity: "high", Summary: "s", Evidence: "reflected"}
+	bindings := []map[string]any{
+		{"id": int64(7), "snapshot_id": "abc123", "role": "proof", "position": 0},
+		{"id": int64(9), "snapshot_id": "def456", "role": "repro", "position": 1},
+	}
+	body, err := buildValidatorFindingJSON(f, "https://target.example/#name=x", nil, corsProofInput{}, bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatal(err)
+	}
+	tb, ok := m["traffic_bindings"].([]any)
+	if !ok || len(tb) != 2 {
+		t.Fatalf("traffic_bindings = %v, want 2 metadata rows", m["traffic_bindings"])
+	}
+	first := tb[0].(map[string]any)
+	if first["id"] != float64(7) || first["snapshot_id"] != "abc123" || first["role"] != "proof" {
+		t.Errorf("binding row = %v, want the metadata fields", first)
+	}
+	for _, forbidden := range []string{"req_head", "resp_head", "request", "response", "headers"} {
+		if _, ok := first[forbidden]; ok {
+			t.Errorf("binding row carries %q — snapshot content must stay in Postgres", forbidden)
+		}
+	}
+	// A finding with no bound rows carries no traffic_bindings key at all.
+	body, err = buildValidatorFindingJSON(f, "https://target.example/#name=x", nil, corsProofInput{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = map[string]any{}
+	_ = json.Unmarshal(body, &m)
+	if _, ok := m["traffic_bindings"]; ok {
+		t.Error("traffic_bindings must be absent when the finding has no bound rows")
 	}
 }
 

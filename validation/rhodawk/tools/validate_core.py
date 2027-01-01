@@ -181,6 +181,15 @@ def verify_finding_programmatic(
             store = EvidenceStore(session_dir)
             finding_id = new_finding_id()
             first = verifier.trace[0] if (verifier and verifier.trace) else None
+            extra = {"verifier": verifier_dict}
+            traffic = finding.get("traffic_bindings") or []
+            if traffic:
+                # Metadata-only references to the finding's bound traffic rows
+                # (ids/roles/positions — the Go handoff never forwards request
+                # or response content): the hash-chained evidence record
+                # points at exactly the snapshots the finding is bound to,
+                # without duplicating anything that could carry a secret.
+                extra["traffic_bindings"] = traffic
             rec = store.capture(
                 kind="finding",
                 tool="verifiers",
@@ -190,7 +199,7 @@ def verify_finding_programmatic(
                 status=(str(first.status) if first and first.status else None),
                 observation=(verifier.oracle if verifier else "verified"),
                 finding_id=finding_id,
-                extra={"verifier": verifier_dict},
+                extra=extra,
             )
             evidence_id = rec.get("evidence_id")
             store.link_finding(evidence_id, finding_id, note=verifier_dict["oracle"])
