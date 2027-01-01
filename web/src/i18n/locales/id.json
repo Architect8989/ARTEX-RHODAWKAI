@@ -3400,5 +3400,6 @@
   "Python PoC copied": "PoC Python disalin",
   "No Python script generated.": "Tidak ada skrip Python yang dibuat.",
   "Shell PoC copied": "PoC shell disalin",
-  "No shell script generated.": "Tidak ada skrip shell yang dibuat."
+  "No shell script generated.": "Tidak ada skrip shell yang dibuat.",
+  "The description and goal already filled in will be overwritten by the template.": "Deskripsi dan tujuan yang sudah diisi akan ditimpa oleh templat."
 }

@@ -3400,5 +3400,6 @@
   "Python PoC copied": "Đã sao chép PoC Python",
   "No Python script generated.": "Chưa tạo kịch bản Python.",
   "Shell PoC copied": "Đã sao chép PoC shell",
-  "No shell script generated.": "Chưa tạo kịch bản shell."
+  "No shell script generated.": "Chưa tạo kịch bản shell.",
+  "The description and goal already filled in will be overwritten by the template.": "Mô tả và mục tiêu đã điền sẽ bị mẫu ghi đè."
 }

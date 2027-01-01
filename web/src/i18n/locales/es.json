@@ -3400,5 +3400,6 @@
   "Python PoC copied": "PoC de Python copiado",
   "No Python script generated.": "No se generó ningún script de Python.",
   "Shell PoC copied": "PoC de shell copiado",
-  "No shell script generated.": "No se generó ningún script de shell."
+  "No shell script generated.": "No se generó ningún script de shell.",
+  "The description and goal already filled in will be overwritten by the template.": "La descripción y el objetivo ya completados se sobrescribirán con la plantilla."
 }

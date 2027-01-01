@@ -3400,5 +3400,6 @@
   "Python PoC copied": "已复制 Python PoC",
   "No Python script generated.": "未生成 Python 脚本。",
   "Shell PoC copied": "已复制 Shell PoC",
-  "No shell script generated.": "未生成 Shell 脚本。"
+  "No shell script generated.": "未生成 Shell 脚本。",
+  "The description and goal already filled in will be overwritten by the template.": "当前已填写的描述和目标将被模板内容覆盖。"
 }
