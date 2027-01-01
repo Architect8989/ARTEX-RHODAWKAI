@@ -25,7 +25,7 @@ go build -trimpath -o artex-mcp-server ./cmd/artex-mcp-server
 ## Available Tools
 
 - Read-only: `artex_health`, `artex_list_tasks`, `artex_get_task`, `artex_list_findings`, `artex_get_finding`, `artex_get_finding_poc_bundle`, `artex_get_task_coverage`, `artex_get_task_frontier`, `artex_get_task_egress`, `artex_get_task_report`, `artex_list_companies`, `artex_list_finding_retests`, `artex_list_active_retests`, `rhodawk_list_scope_manifests`, `rhodawk_verify_audit`, `rhodawk_get_task_budget`, `rhodawk_get_usd_summary`, `rhodawk_list_verify_receipts`, `rhodawk_mcp_policy_status`
-- Operator actions (gated): `artex_create_task`, `artex_set_finding_status`, `artex_start_finding_retest`, `rhodawk_scope_compile`, `rhodawk_validate_finding`, `rhodawk_run_verify`
+- Operator actions (gated): `artex_create_task`, `artex_set_finding_status`, `artex_start_finding_retest`, `rhodawk_scope_compile`, `rhodawk_run_verify`
 
 ## Policy Facade (SCOPE_REQUIRED / APPROVAL_REQUIRED)
 
@@ -40,7 +40,7 @@ times:
   *produces* a scope manifest, so it cannot require a pre-existing one).
 - **Active/mutating tools** (`artex_create_task`,
   `artex_set_finding_status`, `artex_start_finding_retest`,
-  `rhodawk_validate_finding`, `rhodawk_run_verify`) enforce, in order
+  `rhodawk_run_verify`) enforce, in order
   (`artex_set_finding_status` is triage of an existing finding, so it
   skips the scope gate and requires only the approval gate):
   1. `SCOPE_REQUIRED` — `artex_create_task` must carry a non-empty

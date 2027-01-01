@@ -20,7 +20,7 @@
 //
 //	0  success
 //	1  transport failure or HTTP >= 400 (the structured {"error","code"}
-//	   body is surfaced cleanly, e.g. SCOPE_REQUIRED, REPORT_NOT_READY,
+//	   body is surfaced cleanly, e.g. SCOPE_REQUIRED,
 //	   SCOPE_COMPILER_TAMPERED)
 //	2  usage error (unknown command, missing/invalid flags)
 //	3  fail-closed verdict: audit-verify tampered/invalid, validate

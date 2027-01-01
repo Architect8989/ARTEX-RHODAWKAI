@@ -61,12 +61,6 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
   // Validation
   {
-    name: "validate",
-    args: "<finding>",
-    description: "Reproduce and prove a finding end-to-end before it is reported.",
-    category: "validation",
-  },
-  {
     name: "report",
     args: "[format]",
     description: "Assemble the verified findings into a submission-ready report draft.",

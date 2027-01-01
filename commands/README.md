@@ -57,10 +57,9 @@ Legend:
 
 | Legacy surface | Screen | API | Shim |
 |:---|:---|:---|:---|
-| `/validate` · `rhodawk validate` (7-Question Gate + pre-submission gates) | `/function/findings/detail` (5-Gate Validation card: overall verdict, gate details, `report_ready` pill) | `POST /api/exploration/findings/{id}/validate` → `{finding_id, platform_validation, report_ready}` | `rhodawk validate FINDING` — exits **3** when `report_ready === false` |
-| `/triage` · `rhodawk triage` (triage verdicts) | `/function/findings`, `/function/findings/detail` | `GET /api/exploration/findings`, `PATCH /api/exploration/findings/{id}` | (screen-only; the fail-closed gate the shim exposes is `validate`) |
-| `/verify` · `rhodawk verify` (clean-room verification, traffic replay) | `/function/findings/detail` (traffic replay + offline verification controls) | `POST /api/exploration/findings/{id}/validate`, `POST /api/traffic/replay`, `POST /api/exploration/findings/{id}/retests` | (screen-only; `rhodawk validate` is the report gate) |
-| `/report` · `rhodawk report` (submission-ready report) | `/function/findings`, `/function/findings/detail` (report state) | `GET /api/exploration/findings/export` — `422 {"code":"REPORT_NOT_READY"}` until validation clears | (export is UI-driven; `rhodawk validate` tells a script when the export will stop refusing) |
+| `/triage` · `rhodawk triage` (triage verdicts) | `/function/findings`, `/function/findings/detail` | `GET /api/exploration/findings`, `PATCH /api/exploration/findings/{id}` | (screen-only) |
+| `/verify` · `rhodawk verify` (clean-room verification, traffic replay) | `/function/findings/detail` (traffic replay + offline verification controls) | `POST /api/traffic/replay`, `POST /api/exploration/findings/{id}/retests` | (screen-only) |
+| `/report` · `rhodawk report` (submission-ready report) | `/function/findings`, `/function/findings/detail` (report state) | `GET /api/exploration/findings/export` | (export is UI-driven) |
 
 ## 6. Providers, vault, MCP
 
@@ -86,7 +85,7 @@ Every route below is parsed by `cmd/rhodawk/routes_parity_test.go`; each must ha
 `/function/tasks` — task list, create sheet, scope compiler
 `/function/tasks/detail` — run detail, budget, egress, audit-chain badge
 `/function/findings` — findings board & report states
-`/function/findings/detail` — 5-Gate Validation, traffic replay, verification
+`/function/findings/detail` — finding evidence, traffic replay, verification
 `/system/containment` — PEP/isolation status, audit verifier, chaos/PI runner, receipts
 `/system/llm` — provider config + USD spend
 `/system/mcp` — MCP governance policy
@@ -113,7 +112,6 @@ rhodawk task-egress <task-id>
 rhodawk audit-verify <task-id>
 rhodawk verify-run --kind chaos --count 120
 rhodawk verify-receipts
-rhodawk validate <finding-id>
 
 # spend
 rhodawk usd-summary --days 30
@@ -126,5 +124,5 @@ rhodawk mcp-policy
 `--json` on any command prints the raw server payload for `jq`/CI; otherwise the same
 payload is prefixed by a one-line human banner on stderr. Error answers
 (`{"error","code"}`) surface verbatim — `SCOPE_REQUIRED`, `SCOPE_COMPILER_TAMPERED`,
-`SCOPE_COMPILER_UNAVAILABLE`, `REPORT_NOT_READY`, `VALIDATION_FAILED` are greppable, and
+`SCOPE_COMPILER_UNAVAILABLE` is greppable, and
 any HTTP ≥ 400 exits 1.

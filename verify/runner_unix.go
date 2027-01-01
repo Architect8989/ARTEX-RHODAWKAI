@@ -6,7 +6,7 @@ package verify
 // PR19).
 //
 // Subprocess execution invariants (§2.5, non-negotiable), mirroring PR7's
-// scope_compile_unix.go and PR16's finding_validation_unix.go:
+// scope_compile_unix.go:
 //   - argv-list only: exec.CommandContext(ctx, argv[0], argv[1:]...) — the
 //     command is never built through `sh -c`, so no metacharacter can change
 //     its shape;

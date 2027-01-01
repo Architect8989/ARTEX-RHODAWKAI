@@ -95,14 +95,13 @@ rhodawk audit-verify <task-id>                 # exit 3 when the audit chain is 
 rhodawk verify-run --kind chaos [--count 120]  # exit 3 when the containment run failed
 rhodawk verify-run --kind pi
 rhodawk verify-receipts [<receipt-id>]
-rhodawk validate <finding-id>                  # exit 3 until all five gates pass
 rhodawk usd-summary --days 30
 rhodawk mcp-policy
 rhodawk version                                # AGPL §13: repo, license, commit
 ```
 
 Exit codes are strict: `0` ok, `1` HTTP ≥ 400 or transport failure (structured
-`{"error","code"}` messages surface verbatim — `SCOPE_REQUIRED`, `REPORT_NOT_READY`,
+`{"error","code"}` messages surface verbatim — `SCOPE_REQUIRED`,
 `SCOPE_COMPILER_TAMPERED` are greppable), `2` usage, `3` fail-closed verdict.
 `--json` prints the raw payload for `jq`.
 

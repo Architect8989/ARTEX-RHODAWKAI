@@ -40,16 +40,6 @@ func redactFindingCopy(f *db.DBFinding) *db.DBFinding {
 	c.Counterevidence = redaction.RedactString(f.Counterevidence)
 	c.ConfidenceRationale = redaction.RedactString(f.ConfidenceRationale)
 	c.TaskDescription = redaction.RedactString(f.TaskDescription)
-	if f.PlatformValidation != nil {
-		pv := *f.PlatformValidation
-		if len(pv.RejectionReasons) > 0 {
-			pv.RejectionReasons = make([]string, len(pv.RejectionReasons))
-			for i, r := range f.PlatformValidation.RejectionReasons {
-				pv.RejectionReasons[i] = redaction.RedactString(r)
-			}
-		}
-		c.PlatformValidation = &pv
-	}
 	return &c
 }
 

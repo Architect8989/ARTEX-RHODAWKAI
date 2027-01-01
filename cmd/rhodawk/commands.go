@@ -3,7 +3,7 @@
 // request from flags, print the response, map failures to exit codes.
 // Request/response shapes mirror the Go handlers (server/scope_compile.go,
 // server/server.go createTask, server/budget_gate.go taskBudgetSnapshot,
-// server/task_egress.go, server/audit_verify.go, server/finding_validation.go,
+// server/task_egress.go, server/audit_verify.go,
 // server/verify_api.go, server/budget_api.go, server/mcp_policy.go,
 // server/version_source.go) — field names are verified, not guessed.
 package main
@@ -33,7 +33,6 @@ var commands = map[string]command{
 	"task-budget":     {summary: "show a task's USD budget snapshot (or set the cap)", run: cmdTaskBudget},
 	"task-egress":     {summary: "show a task's PEP egress allowlist + decisions", run: cmdTaskEgress},
 	"audit-verify":    {summary: "verify a task's SHA-256 audit chain", run: cmdAuditVerify},
-	"validate":        {summary: "run the 5-gate validator on a finding", run: cmdValidate},
 	"verify-run":      {summary: "run a containment harness (chaos|pi) and store its receipt", run: cmdVerifyRun},
 	"verify-receipts": {summary: "list stored verification receipts (or show one)", run: cmdVerifyReceipts},
 	"usd-summary":     {summary: "platform USD spend summary window", run: cmdUSDSummary},
@@ -320,39 +319,6 @@ func verdictStatus(status string, tampered bool) string {
 		return "tampered"
 	}
 	return "invalid"
-}
-
-// cmdValidate → POST /api/exploration/findings/{id}/validate.
-// FAIL-CLOSED: report_ready=false exits 3 (§2.1: no report until all five
-// gates pass). A 502 VALIDATION_FAILED / 503 unwired surfaces verbatim.
-func cmdValidate(base *config, args []string, stdout, stderr io.Writer) int {
-	c, fs := newFlagSet("validate", base)
-	pos, code := parseArgs(c, fs, args, stderr)
-	if code != exitOK {
-		return code
-	}
-	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(stderr, "rhodawk validate: exactly one FINDING argument is required")
-		return exitUsage
-	}
-	id := strings.TrimSpace(pos[0])
-	raw, err := c.do(http.MethodPost, "/api/exploration/findings/"+id+"/validate", nil)
-	if err != nil {
-		return reportErr(stderr, err)
-	}
-	var res struct {
-		ReportReady bool `json:"report_ready"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		fmt.Fprintln(stderr, "error: validate response is not the documented JSON shape")
-		return exitHTTP
-	}
-	if !res.ReportReady {
-		fmt.Fprintln(stderr, "FAIL: validation verdict does not clear the report gate (report_ready=false) — refusing to pass")
-		stdout.Write(append(raw, '\n'))
-		return exitVerdict
-	}
-	return printResult(stdout, stderr, c.json, "validate: all gates passed, finding is report-ready:", raw)
 }
 
 // cmdVerifyRun → POST /api/verify/run {"kind","count"}. Synchronous: the

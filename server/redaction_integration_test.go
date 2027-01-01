@@ -190,13 +190,10 @@ func TestChatTurnRedactsSecrets(t *testing.T) {
 }
 
 // TestRedactionExportHelperUnit keeps the scrub helper itself covered
-// without PG: sensitive free text redacted, PlatformValidation reasons
-// included, input struct never mutated.
+// without PG: sensitive free text redacted, input struct never mutated.
 func TestRedactionExportHelperUnit(t *testing.T) {
 	orig := &db.DBFinding{
 		Name: "finding " + riAWSKey, Summary: "uses " + riGHToken, Evidence: "auth " + riJWT,
-		PlatformValidation: &db.PlatformValidation{Status: "rejected",
-			RejectionReasons: []string{"bearer " + riGHToken + " unproven"}},
 	}
 	out := redactFindingsForExport([]*db.DBFinding{orig})
 	if len(out) != 1 {
@@ -209,10 +206,6 @@ func TestRedactionExportHelperUnit(t *testing.T) {
 	if strings.Contains(c.Name, riAWSKey) || strings.Contains(c.Summary, riGHToken) ||
 		strings.Contains(c.Evidence, riJWT) {
 		t.Fatalf("redacted copy still carries secrets: %s / %s / %s", c.Name, c.Summary, c.Evidence)
-	}
-	if c.PlatformValidation == nil || !strings.Contains(c.PlatformValidation.RejectionReasons[0], "[REDACTED") ||
-		strings.Contains(c.PlatformValidation.RejectionReasons[0], riGHToken) {
-		t.Fatalf("rejection reasons must be scrubbed too: %+v", c.PlatformValidation)
 	}
 	if orig.Name != "finding "+riAWSKey || orig.Summary != "uses "+riGHToken {
 		t.Fatalf("input finding mutated: %s", orig.Name)

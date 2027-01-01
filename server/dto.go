@@ -413,11 +413,6 @@ type FindingDTO struct {
 	VerificationNote      string                     `json:"verification_note"`
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
-	// PR16: the 5-gate non-AI validator's verdict (nil = never validated) and
-	// the computed report-ready bit (validated_finding + scope_enforced +
-	// evidence_linked); the export lock keys off the same predicate.
-	PlatformValidation *db.PlatformValidation `json:"platform_validation"`
-	ReportReady        bool                   `json:"report_ready"`
 
 	ID        string `json:"id"`
 	FindingID string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -600,7 +595,6 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
-		PlatformValidation: f.PlatformValidation, ReportReady: f.ReportReady(),
 		VulnClass:   f.VulnClass,
 		CWE:         knowledge.CanonicalCWE(f.VulnClass),
 		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),

@@ -128,7 +128,7 @@ func TestCreateTaskScopeGate(t *testing.T) {
 
 func TestFindingScopedToolsRequireBoundManifest(t *testing.T) {
 	e := &Engine{}
-	for _, tool := range []string{"artex_start_finding_retest", "rhodawk_validate_finding"} {
+	for _, tool := range []string{"artex_start_finding_retest"} {
 		args := map[string]any{"finding_id": "42", "approve": true}
 		if d := e.Evaluate(tool, args); d.Allowed || d.Code != CodeScopeRequired {
 			t.Fatalf("%s without scope_manifest_id allowed: %+v", tool, d)
@@ -194,7 +194,6 @@ func TestEvaluateIsDeterministicAndIdempotent(t *testing.T) {
 		{"artex_create_task", map[string]any{"goal": "g"}},
 		{"artex_create_task", map[string]any{"goal": "g", "scope_manifest_id": "sm-1"}},
 		{"artex_create_task", map[string]any{"goal": "g", "scope_manifest_id": "sm-1", "approve": true}},
-		{"rhodawk_validate_finding", map[string]any{"finding_id": "9", "scope_manifest_id": "sm-1", "approve": true}},
 		{"rhodawk_run_verify", map[string]any{"kind": "pi", "scope_manifest_id": "sm-1"}},
 		{"rhodawk_scope_compile", map[string]any{}},
 		{"artex_health", map[string]any{}},

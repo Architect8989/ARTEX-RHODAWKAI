@@ -50,7 +50,7 @@ const (
 
 // PolicyVersion is the version of the policy contract served by
 // ContractFor (GET /api/mcp/policy) and rhodawk_mcp_policy_status.
-const PolicyVersion = "1.2.0"
+const PolicyVersion = "1.3.0"
 
 // ReadOnlyTools are the tools that execute without any gate. Sorted.
 // artex_get_finding / artex_get_finding_poc_bundle join upstream 435500e8:
@@ -88,7 +88,6 @@ var ActiveTools = []string{
 	"artex_set_finding_status",
 	"artex_start_finding_retest",
 	"rhodawk_run_verify",
-	"rhodawk_validate_finding",
 }
 
 var toolCategories = func() map[string]Category {
@@ -197,7 +196,7 @@ func evaluateScope(tool string, args map[string]any) (Decision, bool) {
 			Tool:    tool,
 			Reason:  "artex_create_task requires a non-empty scope_manifest_id, or scope_opt_out=true together with a non-empty scope_opt_out_reason; the call was denied locally and zero HTTP requests were sent to the backend",
 		}, true
-	case "artex_start_finding_retest", "rhodawk_validate_finding":
+	case "artex_start_finding_retest":
 		// Finding-scoped tools must bind a valid finding AND carry the
 		// scope manifest that authorizes touching it.
 		if nonEmptyString(args["scope_manifest_id"]) && validPositiveID(args["finding_id"]) {
@@ -283,13 +282,6 @@ func ContractFor(version string) Contract {
 		},
 		{
 			Tool:             "artex_start_finding_retest",
-			Category:         string(CategoryActive),
-			ScopeRequired:    true,
-			ApprovalRequired: true,
-			Notes:            "requires a valid finding_id bound to a non-empty scope_manifest_id, plus approve:true",
-		},
-		{
-			Tool:             "rhodawk_validate_finding",
 			Category:         string(CategoryActive),
 			ScopeRequired:    true,
 			ApprovalRequired: true,

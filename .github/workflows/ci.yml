@@ -614,7 +614,7 @@ jobs:
       # The runner discovers every test:* suite declared in web/package.json
       # (upstream's parallel node --test contract, scripts/test-verify.sh) —
       # the RhodawkAI governance suites (slash-commands, budget-metadata,
-      # validation-view, receipts-view, mcp-policy-view, i18n, scope-approval,
+      # receipts-view, mcp-policy-view, i18n, scope-approval,
       # reducers, ...) are all test:* scripts, so the runner covers them.
       - run: node scripts/run-tests.mjs
       - run: npm run build:static
@@ -649,11 +649,15 @@ jobs:
       - name: PEP passive-intel allowlist suite (S3)
         working-directory: pep
         run: python3 -m unittest rhodawk.proxy.passive_intel_test -v
-      # The vendored 5-gate validator's python suite (stdlib-only, browser-free):
-      # the DOM-XSS harness's version-decoupled Chromium resolution from
-      # PLAYWRIGHT_BROWSERS_PATH, the container-safe launch flags, the
-      # ARTEX_VALIDATOR_TIMEOUT bound, and the evidence_linked gate cascade
-      # (Gate E runs only on a technically-confirmed verifier; bound traffic
-      # rows ride along as metadata-only references).
-      - name: validator suite (DOM-XSS launch + evidence gate)
-        run: python3 -m unittest discover -s validation/tests -p 'test_*.py' -v
+      - name: PEP private-CIDR admission suite (S3)
+        working-directory: pep
+        run: python3 -m unittest rhodawk.proxy.private_cidrs_test -v
+      - name: PEP audit zero-entry suite (S3)
+        working-directory: pep
+        run: python3 -m unittest rhodawk.proxy.audit_zero_entries_test -v
+      # Stage 4 PR19: the prompt-injection lab's hermetic (offline,
+      # deterministic) proof run — the PI half of the scheduled self-verifier
+      # receipts, now proven in CI alongside the chaos harness.
+      - name: PEP prompt-injection lab (hermetic)
+        working-directory: pep
+        run: python3 -m rhodawk.proxy.prompt_injection_lab --mode hermetic

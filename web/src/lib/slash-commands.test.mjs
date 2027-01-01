@@ -18,7 +18,6 @@ test("registry covers the blueprint operator commands with valid categories", ()
     "hunt",
     "autopilot",
     "triage",
-    "validate",
     "report",
     "scope",
     "status",
@@ -48,7 +47,7 @@ test("every command lands in a clean category group", () => {
   );
   assert.deepEqual(
     SLASH_COMMANDS.filter((c) => c.category === "validation").map((c) => c.name),
-    ["validate", "report"],
+    ["report"],
   );
   assert.deepEqual(
     SLASH_COMMANDS.filter((c) => c.category === "governance").map((c) => c.name),

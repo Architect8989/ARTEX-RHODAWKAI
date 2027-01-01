@@ -393,16 +393,6 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: ro,
 			},
 			{
-				Name:        "rhodawk_validate_finding",
-				Description: "Run the 5-gate programmatic validator on a stored finding (POST /api/exploration/findings/{id}/validate). Policy: requires a valid finding_id bound to a non-empty scope_manifest_id and an explicit approve:true — denied locally with zero backend calls otherwise.",
-				InputSchema: obj(map[string]any{
-					"finding_id":        str("numeric finding ID to validate"),
-					"scope_manifest_id": str("id of the CompiledScopeManifest that authorizes touching this finding"),
-					"approve":           map[string]any{"type": "boolean", "description": "explicit operator approval; the call is denied with APPROVAL_REQUIRED without it"},
-				}, "finding_id"),
-				Annotations: wr,
-			},
-			{
 				Name:        "rhodawk_run_verify",
 				Description: "Run a hermetic verification harness (kind='chaos' zero-leakage egress test or kind='pi' prompt-injection lab) and return the signed receipt. Policy: requires a non-empty scope_manifest_id and an explicit approve:true — denied locally with zero backend calls otherwise.",
 				InputSchema: obj(map[string]any{
@@ -904,18 +894,6 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id+"/budget", nil)
 	case "rhodawk_get_usd_summary":
 		return s.client.do(ctx, http.MethodGet, "/api/usd/summary", nil)
-	case "rhodawk_validate_finding":
-		var a struct {
-			FindingID string `json:"finding_id"`
-		}
-		if err := json.Unmarshal(rawArgs, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
-		id, err := validateNumericID(a.FindingID, "finding_id")
-		if err != nil {
-			return "", err
-		}
-		return s.client.do(ctx, http.MethodPost, "/api/exploration/findings/"+id+"/validate", map[string]any{})
 	case "rhodawk_run_verify":
 		var a struct {
 			Kind  string `json:"kind"`
