@@ -140,6 +140,16 @@ const (
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
 	LabelManagedBy = "artex.managed_by"
+	// LabelPEPManifestSHA records the verified SHA-256 of the staged
+	// compiled_scope.json a per-task PEP container booted with. The PEP reads
+	// the manifest only at boot, so a running PEP enforces that snapshot
+	// forever: the PEP reuse check (reusablePEPID) requires this label to
+	// match the CURRENTLY staged manifest, so a mid-task scope approval,
+	// revocation, deny-rule update or manifest rebinding destroys and
+	// recreates artex-pep-<task> instead of silently keeping the old PEP
+	// enforcing revoked rules. A container without the label (pre-dating the
+	// stamp) is never reusable.
+	LabelPEPManifestSHA = "artex.pep_manifest_sha256"
 	// LabelLandlock records the filesystem policy mode a worker was created
 	// with, so a runner started with a different mode replaces the worker (and
 	// the interactive sessions it holds) instead of reusing a weaker one.
