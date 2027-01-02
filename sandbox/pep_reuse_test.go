@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -32,8 +33,9 @@ type pepReuseFixture struct {
 	taskID string
 
 	mu            sync.Mutex
-	pepSpec       map[string]any // last create spec for artex-pep-<task>
-	pepExists     bool           // whether the daemon currently holds the PEP container
+	pepSpec       map[string]any   // last create spec for artex-pep-<task>
+	pepSpecs      []map[string]any // every create spec, in create order
+	pepExists     bool             // whether the daemon currently holds the PEP container
 	pepMutate     func(map[string]any) map[string]any
 	health        string // Docker health status the PEP inspect reports
 	pepCreates    int
@@ -58,6 +60,24 @@ func (f *pepReuseFixture) counts() (pepCreates, pepDeletes, proxyCreates, worker
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.pepCreates, f.pepDeletes, f.proxyCreates, f.workerCreates
+}
+
+// pepSpecsSnapshot returns every PEP create spec, in create order.
+func (f *pepReuseFixture) pepSpecsSnapshot() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.pepSpecs...)
+}
+
+// specLabels extracts the labels of a decoded create spec.
+func decodedSpecLabels(spec map[string]any) map[string]string {
+	m, _ := spec["Labels"].(map[string]any)
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		s, _ := v.(string)
+		out[k] = s
+	}
+	return out
 }
 
 // pepInspectBody renders the inspect response Docker would give for the
@@ -137,6 +157,7 @@ func newPEPReuseFixture(t *testing.T, taskID string) *pepReuseFixture {
 			case pepName:
 				f.pepCreates++
 				f.pepSpec = spec
+				f.pepSpecs = append(f.pepSpecs, spec)
 				f.pepExists = true
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": fmt.Sprintf("pep-%d", f.pepCreates)})
 			case proxyName:
@@ -277,6 +298,17 @@ func TestPEPEnsureInterruptedWaitDoesNotRecreatePEP(t *testing.T) {
 	if retries <= 0 || time.Duration(retries)*time.Second < 45*time.Second {
 		t.Fatalf("pep healthcheck Retries = %d, want a ≥45s unhealthy grace window at the 1s interval", retries)
 	}
+
+	// The stamped manifest label IS the staged manifest's verified SHA: the
+	// pinned scope identity the reuse check compares against.
+	staged, err := VerifyManifestFile(filepath.Join(f.root, "_pep", "7", PEPManifestFile))
+	if err != nil {
+		t.Fatalf("staged manifest does not verify: %v", err)
+	}
+	specs := f.pepSpecsSnapshot()
+	if got := decodedSpecLabels(specs[0])[LabelPEPManifestSHA]; got != staged {
+		t.Fatalf("pep manifest label = %q, want the staged manifest SHA %q", got, staged)
+	}
 }
 
 // TestPEPEnsureRecreatesUnhealthyPEP: a kept container that turns unhealthy
@@ -313,6 +345,110 @@ func TestPEPEnsureRecreatesUnhealthyPEP(t *testing.T) {
 	}
 	if creates, deletes, _, _ := f.counts(); creates != 2 || deletes != 2 {
 		t.Fatalf("unhealthy reuse rejected: creates=%d deletes=%d, want 2/2 (recreate, then fail-closed removal)", creates, deletes)
+	}
+}
+
+// TestPEPEnsureRecreatesPEPOnManifestChange is the scope-revocation
+// regression: the PEP reads compiled_scope.json only at boot, so a running
+// healthy PEP enforces the manifest it booted with forever. A mid-task scope
+// change (approval, revocation, deny-rule update — anything that stages a new
+// manifest SHA) must hit the stamped-manifest label mismatch, destroy the old
+// PEP and boot a new one labeled with the new SHA — never silently reuse the
+// old PEP still enforcing revoked rules.
+func TestPEPEnsureRecreatesPEPOnManifestChange(t *testing.T) {
+	f := newPEPReuseFixture(t, "12")
+	f.setHealth("healthy")
+
+	stagedSHA := func() string {
+		sha, err := VerifyManifestFile(filepath.Join(f.root, "_pep", "12", PEPManifestFile))
+		if err != nil {
+			t.Fatalf("staged manifest does not verify: %v", err)
+		}
+		return sha
+	}
+
+	if _, err := f.b.Ensure(context.Background(), "12", EnsureRequest{ScopeDomains: []string{"xxx.com"}}); err != nil {
+		t.Fatalf("ensure #1 (manifest A): %v", err)
+	}
+	shaA := stagedSHA()
+	specs := f.pepSpecsSnapshot()
+	if len(specs) != 1 {
+		t.Fatalf("pep creates after ensure #1 = %d, want 1", len(specs))
+	}
+	if got := decodedSpecLabels(specs[0])[LabelPEPManifestSHA]; got != shaA {
+		t.Fatalf("pep #1 manifest label = %q, want the staged SHA %q", got, shaA)
+	}
+
+	// Mid-task scope change: a new manifest SHA is staged; the old healthy
+	// PEP (booted with A) must be rejected, removed, and recreated with B.
+	if _, err := f.b.Ensure(context.Background(), "12", EnsureRequest{ScopeDomains: []string{"yyy.com"}}); err != nil {
+		t.Fatalf("ensure #2 (manifest B): %v", err)
+	}
+	shaB := stagedSHA()
+	if shaB == shaA {
+		t.Fatal("the scope change did not stage a new manifest SHA")
+	}
+	creates, deletes, _, _ := f.counts()
+	specs = f.pepSpecsSnapshot()
+	if creates != 2 || deletes != 1 || len(specs) != 2 {
+		t.Fatalf("scope change: creates=%d deletes=%d specs=%d, want 2/1/2 (old PEP destroyed, new PEP booted with B)", creates, deletes, len(specs))
+	}
+	if got := decodedSpecLabels(specs[1])[LabelPEPManifestSHA]; got != shaB {
+		t.Fatalf("pep #2 manifest label = %q, want the new staged SHA %q", got, shaB)
+	}
+}
+
+// TestPEPEnsureRecreatesPreLabelPEP: a container without the
+// artex.pep_manifest_sha256 label (e.g. booted by a pre-PR-#30 runner) is
+// never reusable — the runner cannot vouch for what manifest it booted — so
+// it is removed and recreated with the stamp; an unchanged scope afterwards
+// then reuses the labeled container without any thrash.
+func TestPEPEnsureRecreatesPreLabelPEP(t *testing.T) {
+	f := newPEPReuseFixture(t, "13")
+
+	// Cold start interrupted while "starting": the container is kept.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cancel1()
+	}()
+	_, err := f.b.Ensure(ctx1, "13", pepEnsureRequest())
+	cancel1()
+	if err == nil {
+		t.Fatal("an interrupted cold start must fail closed")
+	}
+	if creates, deletes, _, _ := f.counts(); creates != 1 || deletes != 0 {
+		t.Fatalf("interrupted ensure: creates=%d deletes=%d, want the container kept", creates, deletes)
+	}
+
+	// The PEP converges — but strip the manifest-SHA label from the inspect,
+	// exactly how a pre-PR-#30 container looks to the reuse check.
+	f.setHealth("healthy")
+	f.setMutate(func(body map[string]any) map[string]any {
+		labels := body["Config"].(map[string]any)["Labels"].(map[string]any)
+		delete(labels, LabelPEPManifestSHA)
+		return body
+	})
+
+	// Reuse must be rejected: remove + recreate, and the new PEP carries the
+	// stamp.
+	if _, err := f.b.Ensure(context.Background(), "13", pepEnsureRequest()); err != nil {
+		t.Fatalf("ensure after convergence must succeed by recreating, got %v", err)
+	}
+	creates, deletes, _, _ := f.counts()
+	if creates != 2 || deletes != 1 {
+		t.Fatalf("pre-label PEP: creates=%d deletes=%d, want 2/1 (rejected and recreated, not reused)", creates, deletes)
+	}
+
+	// With the stamp present again (the fresh container carries it), an
+	// unchanged scope fully reuses: no further creates or deletes.
+	f.setMutate(nil)
+	if _, err := f.b.Ensure(context.Background(), "13", pepEnsureRequest()); err != nil {
+		t.Fatalf("ensure #3 (unchanged scope): %v", err)
+	}
+	creates, deletes, _, _ = f.counts()
+	if creates != 2 || deletes != 1 {
+		t.Fatalf("unchanged-scope reuse: creates=%d deletes=%d, want still 2/1 (no thrash)", creates, deletes)
 	}
 }
 
@@ -361,6 +497,12 @@ func TestPEPReuseCheckRejectsMismatchedConfig(t *testing.T) {
 		}},
 		{"label mismatch", func(b map[string]any) {
 			b["Config"].(map[string]any)["Labels"].(map[string]any)[LabelComponent] = "proxy"
+		}},
+		{"manifest sha label missing", func(b map[string]any) {
+			delete(b["Config"].(map[string]any)["Labels"].(map[string]any), LabelPEPManifestSHA)
+		}},
+		{"manifest sha label different", func(b map[string]any) {
+			b["Config"].(map[string]any)["Labels"].(map[string]any)[LabelPEPManifestSHA] = "1111111111111111111111111111111111111111111111111111111111111111"
 		}},
 		{"bind mismatch", func(b map[string]any) {
 			binds := b["HostConfig"].(map[string]any)["Binds"].([]any)

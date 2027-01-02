@@ -313,12 +313,15 @@ func pepEnv(b *DockerBackend, never string) []string {
 // ensureTaskPEP provisions artex-pep-<task> and waits for its strict 3-plane
 // healthcheck. Caller holds tc.cleanupMu and has already staged the manifest.
 //
-// An existing runner-managed container whose spec still matches and whose
-// healthcheck is still converging (health "starting", or "healthy" after an
-// interrupted wait) is reused: it is waited on, not destroyed and recreated —
-// a caller deadline that interrupts the wait must never turn cold start into
-// a destroy/recreate thrash loop (see reusablePEPID). Exited, dead, unhealthy
-// or spec-mismatched containers are still removed and recreated.
+// An existing runner-managed container whose spec still matches — including
+// the stamped staged-manifest SHA label (LabelPEPManifestSHA: the PEP reads
+// compiled_scope.json only at boot, so a manifest that differs from what the
+// container booted with forbids reuse) — and whose healthcheck is still
+// converging (health "starting", or "healthy" after an interrupted wait) is
+// reused: it is waited on, not destroyed and recreated — a caller deadline
+// that interrupts the wait must never turn cold start into a destroy/recreate
+// thrash loop (see reusablePEPID). Exited, dead, unhealthy or spec-mismatched
+// containers are still removed and recreated.
 //
 // The container is dual-homed: NetworkMode is the task network (created with
 // it, so the worker and the egress proxy reach its planes by task-network IP)
@@ -372,15 +375,37 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 		return "", err
 	}
 
+	// The staged manifest is the single source of truth for what this PEP
+	// will enforce (the same file the create below binds read-only). Read and
+	// verify its SHA-256 right here and stamp it into the container labels:
+	// the PEP reads the manifest only at boot, so a running PEP enforces that
+	// snapshot forever, and the reuse check below must compare it against the
+	// CURRENTLY staged manifest. A mid-task scope approval, revocation,
+	// deny-rule update or manifest rebinding stages a new SHA — the label
+	// then mismatches and the old PEP is destroyed and recreated instead of
+	// silently surviving on revoked rules. Fail closed: a staged manifest
+	// that does not verify disables reuse entirely (the recreate boots from
+	// the same file, and the PEP itself exits 3 on a manifest that fails
+	// verification — never a PEP enforcing unknown rules).
+	manifestPath := filepath.Join(pepLocal, PEPManifestFile)
+	manifestSHA, manifestErr := VerifyManifestFile(manifestPath)
+	if manifestErr != nil {
+		log.Printf("[runner] pep %s: staged manifest %s does not verify (%v); PEP reuse disabled (fail closed)", pepName, manifestPath, manifestErr)
+	}
+	pepLabels := map[string]string{
+		LabelTask:      taskID,
+		LabelComponent: ComponentPEP,
+		LabelManagedBy: ManagedByRunner,
+	}
+	if manifestSHA != "" {
+		pepLabels[LabelPEPManifestSHA] = manifestSHA
+	}
+
 	spec := map[string]any{
-		"Image": b.cfg.PEPImage,
-		"User":  fmt.Sprintf("%d:%d", PEPUID, PEPGID),
-		"Env":   pepEnv(b, never),
-		"Labels": map[string]string{
-			LabelTask:      taskID,
-			LabelComponent: ComponentPEP,
-			LabelManagedBy: ManagedByRunner,
-		},
+		"Image":  b.cfg.PEPImage,
+		"User":   fmt.Sprintf("%d:%d", PEPUID, PEPGID),
+		"Env":    pepEnv(b, never),
+		"Labels": pepLabels,
 		"HostConfig": map[string]any{
 			// restart "no": a dead PEP must be re-provisioned from the staged
 			// manifest by the runner, never silently resurrected with a stale
@@ -421,7 +446,9 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	// fresh BOOT entry per probe, 16+ per task. A container that is exited,
 	// dead, unhealthy, or spec-mismatched is still removed and recreated
 	// below — the reuse never substitutes for the fail-closed verdicts.
-	if pid := b.reusablePEPID(ctx, pepName, pepReuseCheckFromSpec(spec)); pid != "" {
+	if manifestSHA == "" {
+		log.Printf("[runner] pep %s: no verified staged manifest, skipping PEP reuse (fail closed)", pepName)
+	} else if pid := b.reusablePEPID(ctx, pepName, pepReuseCheckFromSpec(spec)); pid != "" {
 		tc.pepID = pid
 		if err := b.waitPEPHealthy(ctx, pepName); err != nil {
 			// Same keep rule as the create path below: an interrupted wait
@@ -701,14 +728,19 @@ func (b *DockerBackend) inspectPEPState(ctx context.Context, idOrName string) (*
 // is safe to wait on instead of recreating: runner-managed, running, its
 // Docker healthcheck still converging (health "starting") or already
 // "healthy", and matching the create spec on EVERY setting an inspect can
-// carry — image, user, env, labels, binds, task network, restart policy,
-// healthcheck test and timing, and no privileged/capability/DNS override.
+// carry — image, user, env, labels (including LabelPEPManifestSHA: the label
+// pins the staged manifest the container booted with, so any mid-task scope,
+// CIDR, deny-rule or manifest change that re-staged a different SHA forces a
+// recreate — a running PEP re-reads compiled_scope.json never), binds, task
+// network, restart policy, healthcheck test and timing, and no
+// privileged/capability/DNS override.
 // Anything else — missing, exited, dead, unhealthy, or mismatched (including
-// a container created by an older runner with the 5s healthcheck interval) —
-// returns "": the caller recreates from the current spec, the only state it
-// can vouch for (the same never-adopt-what-you-cannot-see discipline as
-// createContainer's 409 reclaim). Reuse is an optimization, never a bypass:
-// the caller still fails closed when the wait itself fails.
+// a container created by an older runner with the 5s healthcheck interval, or
+// one carrying no manifest SHA label at all) — returns "": the caller
+// recreates from the current spec, the only state it can vouch for (the same
+// never-adopt-what-you-cannot-see discipline as createContainer's 409
+// reclaim). Reuse is an optimization, never a bypass: the caller still fails
+// closed when the wait itself fails.
 func (b *DockerBackend) reusablePEPID(ctx context.Context, pepName string, want pepReuseCheck) string {
 	cur, err := b.inspectPEPState(ctx, pepName)
 	if err != nil {
