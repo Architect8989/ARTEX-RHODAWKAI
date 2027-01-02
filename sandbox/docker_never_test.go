@@ -117,9 +117,23 @@ func TestDockerProxyNeverList(t *testing.T) {
 			t.Fatalf("scope %v: Exec: %v", c.scope, err)
 		}
 		never := f.envValue("ARTEX_NEVER_CIDRS")
+		neverPrefixes := make([]netip.Prefix, 0, len(kube))
+		for _, n := range ParseCSV(never) {
+			neverPrefixes = append(neverPrefixes, netip.MustParsePrefix(n).Masked())
+		}
 		for _, k := range kube {
-			if !slices.Contains(ParseCSV(never), k) {
-				t.Errorf("ARTEX_NEVER_CIDRS %q lacks %s from the Kubernetes list", never, k)
+			kp := netip.MustParsePrefix(k)
+			// The never set is canonically normalized (sorted, deduplicated,
+			// prefixes covered by a broader one dropped — semantics-preserving
+			// on a deny list, and required for byte-identical output across
+			// Docker's arbitrarily-ordered /networks answers). An audited
+			// entry is denied when ANY prefix in the set covers it, not only
+			// by literal membership.
+			covered := slices.ContainsFunc(neverPrefixes, func(q netip.Prefix) bool {
+				return q.Bits() <= kp.Bits() && q.Contains(kp.Addr())
+			})
+			if !covered {
+				t.Errorf("ARTEX_NEVER_CIDRS %q does not cover %s from the Kubernetes list", never, k)
 			}
 		}
 		// The policy as cmd/artex-egress-proxy builds it.

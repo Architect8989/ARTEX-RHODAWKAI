@@ -17,6 +17,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -766,7 +767,7 @@ func (b *DockerBackend) reusablePEPID(ctx context.Context, pepName string, want 
 		return notReusable("user mismatch")
 	}
 	for _, kv := range want.env {
-		if !slices.Contains(cur.env, kv) {
+		if !pepEnvEntryMatches(cur.env, kv) {
 			return notReusable("env mismatch on " + kv)
 		}
 	}
@@ -803,6 +804,62 @@ func (b *DockerBackend) reusablePEPID(ctx context.Context, pepName string, want 
 		return notReusable("healthcheck timing mismatch")
 	}
 	return cur.id
+}
+
+// pepEnvEntryMatches compares one required K=V env entry against the
+// container's env. The comma-separated CIDR lists (RHODAWK_PEP_NEVER_CIDRS
+// and the operator's RHODAWK_PEP_ALLOW_PRIVATE_CIDRS opt-in) compare as
+// canonical sets: the never-list is collected from Docker's /networks, whose
+// per-request order used to re-order the identical CIDR set on every call,
+// and a container created by an older runner may carry the same CIDRs in a
+// different order — that is not a policy difference, so it must not reject
+// reuse. Any CIDR added or removed still mismatches, and every other env
+// entry compares by exact string.
+func pepEnvEntryMatches(env []string, want string) bool {
+	if slices.Contains(env, want) {
+		return true
+	}
+	key, wantValue, _ := strings.Cut(want, "=")
+	if key != EnvPEPNeverCIDRs && key != EnvPEPAllowPrivateCIDRs {
+		return false
+	}
+	return pepCIDRSetEqual(wantValue, pepEnvLookup(env, key))
+}
+
+// pepEnvLookup returns the value of key in env ("" when absent).
+func pepEnvLookup(env []string, key string) string {
+	prefix := key + "="
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, prefix); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// pepCIDRSetEqual compares two comma-separated CIDR lists as canonical sets.
+// Elements are canonicalized through netip where they parse (a container
+// written by another runner version may spell the same prefix differently);
+// unparseable elements keep their raw form, so anything malformed mismatches.
+func pepCIDRSetEqual(a, b string) bool {
+	return slices.Equal(pepCIDRSet(a), pepCIDRSet(b))
+}
+
+func pepCIDRSet(list string) []string {
+	parts := strings.Split(list, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(p); err == nil {
+			p = prefix.String()
+		}
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // pepConverging reports whether the PEP container is still running with its

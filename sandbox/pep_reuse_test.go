@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,16 +33,18 @@ type pepReuseFixture struct {
 	root   string
 	taskID string
 
-	mu            sync.Mutex
-	pepSpec       map[string]any   // last create spec for artex-pep-<task>
-	pepSpecs      []map[string]any // every create spec, in create order
-	pepExists     bool             // whether the daemon currently holds the PEP container
-	pepMutate     func(map[string]any) map[string]any
-	health        string // Docker health status the PEP inspect reports
-	pepCreates    int
-	pepDeletes    int
-	proxyCreates  int
-	workerCreates int
+	mu              sync.Mutex
+	pepSpec         map[string]any   // last create spec for artex-pep-<task>
+	pepSpecs        []map[string]any // every create spec, in create order
+	pepExists       bool             // whether the daemon currently holds the PEP container
+	permuteNetworks bool             // serve GET /networks in a different order per request
+	networkCalls    int
+	pepMutate       func(map[string]any) map[string]any
+	health          string // Docker health status the PEP inspect reports
+	pepCreates      int
+	pepDeletes      int
+	proxyCreates    int
+	workerCreates   int
 }
 
 func (f *pepReuseFixture) setHealth(h string) {
@@ -90,6 +93,15 @@ func (f *pepReuseFixture) pepInspectBody(id string) (map[string]any, bool) {
 		return nil, false
 	}
 	hc, _ := f.pepSpec["HostConfig"].(map[string]any)
+	// Serve COPIES of the env slice and label map: inspect-body mutations
+	// (the reuse-matrix cases) must never leak into the stored create spec —
+	// the decoded slices/maps alias its backing arrays.
+	envCopy := append([]any(nil), f.pepSpec["Env"].([]any)...)
+	labelsRaw, _ := f.pepSpec["Labels"].(map[string]any)
+	labelsCopy := make(map[string]any, len(labelsRaw))
+	for k, v := range labelsRaw {
+		labelsCopy[k] = v
+	}
 	body := map[string]any{
 		"Id": id,
 		"State": map[string]any{
@@ -99,8 +111,8 @@ func (f *pepReuseFixture) pepInspectBody(id string) (map[string]any, bool) {
 		"Config": map[string]any{
 			"Image":       f.pepSpec["Image"],
 			"User":        f.pepSpec["User"],
-			"Env":         f.pepSpec["Env"],
-			"Labels":      f.pepSpec["Labels"],
+			"Env":         envCopy,
+			"Labels":      labelsCopy,
 			"Healthcheck": f.pepSpec["Healthcheck"],
 		},
 		"HostConfig": map[string]any{
@@ -121,19 +133,38 @@ func (f *pepReuseFixture) pepInspectBody(id string) (map[string]any, bool) {
 }
 
 func newPEPReuseFixture(t *testing.T, taskID string) *pepReuseFixture {
+	return newPEPReuseFixtureWithConfig(t, taskID, nil, false)
+}
+
+// newPEPReuseFixtureWithConfig builds the fixture with an optional DockerConfig
+// hook and, when permuteNetworks is set, a fake Docker daemon that answers
+// GET /networks with the same networks in a DIFFERENT order on every request —
+// exactly what Docker Engine does in production, which used to re-order
+// RHODAWK_PEP_NEVER_CIDRS per call and defeat PEP reuse.
+func newPEPReuseFixtureWithConfig(t *testing.T, taskID string, cfgHook func(*DockerConfig), permuteNetworks bool) *pepReuseFixture {
 	t.Helper()
 	root := t.TempDir()
-	f := &pepReuseFixture{b: NewDockerBackend(DockerConfig{
+	cfg := DockerConfig{
 		WorkspaceRoot: root,
 		AuditRoot:     root,
 		PEPImage:      "rhodawk-pep:local",
-	}), root: root, taskID: taskID, health: "starting"}
+	}
+	if cfgHook != nil {
+		cfgHook(&cfg)
+	}
+	f := &pepReuseFixture{b: NewDockerBackend(cfg), root: root, taskID: taskID, health: "starting", permuteNetworks: permuteNetworks}
 
 	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: taskID}
 	taskNet := "/networks/artex-task-" + taskID
 	pepName := PEPName(taskID)
 	proxyName := ProxyName(taskID)
 	workerName := "artex-worker-" + taskID
+
+	// Two orderings of the same network list, served alternately.
+	networkOrders := [][]string{
+		{`{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}},{"Name":"capture-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.31.7.0/24"}]}}`},
+		{`{"Name":"capture-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.31.7.0/24"}]}},{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}`},
+	}
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -144,7 +175,14 @@ func newPEPReuseFixture(t *testing.T, taskID string) *pepReuseFixture {
 		case r.URL.Path == "/networks/capture-net":
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": map[string]string{}})
 		case r.URL.Path == "/networks" && r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}},{"Name":"capture-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.31.7.0/24"}]}}]`))
+			f.mu.Lock()
+			order := 0
+			if f.permuteNetworks {
+				f.networkCalls++
+				order = f.networkCalls % len(networkOrders)
+			}
+			f.mu.Unlock()
+			_, _ = w.Write([]byte("[" + strings.Join(networkOrders[order], ",") + "]"))
 		case strings.HasPrefix(r.URL.Path, "/networks/") && strings.HasSuffix(r.URL.Path, "/connect"):
 			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/containers/create" && r.Method == http.MethodPost:
@@ -601,5 +639,184 @@ func TestPEPConvergingKeepsInterruptedContainer(t *testing.T) {
 	defer f.setMutate(nil)
 	if f.b.pepConverging(ctx, pepID) {
 		t.Fatal("an exited container must never count as converging")
+	}
+}
+
+// mutateEnv replaces (or adds) one K=V entry of a decoded inspect body's env.
+func mutateEnv(body map[string]any, key, newValue string) {
+	cfg := body["Config"].(map[string]any)
+	env, _ := cfg["Env"].([]any)
+	for i, e := range env {
+		if s, _ := e.(string); strings.HasPrefix(s, key+"=") {
+			env[i] = key + "=" + newValue
+			return
+		}
+	}
+	cfg["Env"] = append(env, key+"="+newValue)
+}
+
+// rotateCIDRList returns the same comma-separated CIDR set in a rotated
+// order — what an older runner (or an unsorted Docker /networks answer) may
+// have written for the identical policy.
+func rotateCIDRList(list string) string {
+	parts := strings.Split(list, ",")
+	if len(parts) < 2 {
+		return list
+	}
+	return strings.Join(append(parts[1:], parts[0]), ",")
+}
+
+// TestPEPEnsureReuseSurvivesNetworkListOrder is the live-verified thrash
+// regression: Docker Engine answers GET /networks in an arbitrary order per
+// request, which used to re-order RHODAWK_PEP_NEVER_CIDRS between calls; the
+// PEP reuse identity's env comparison then rejected reuse on EVERY call
+// (14 container starts across 2 manifests, BOOT: 28). With the collected
+// prefix set normalized, an ensure that reuses a converging container under a
+// permuted /networks order still reuses it — one create, zero deletes.
+func TestPEPEnsureReuseSurvivesNetworkListOrder(t *testing.T) {
+	f := newPEPReuseFixtureWithConfig(t, "14", nil, true)
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cancel1()
+	}()
+	_, err := f.b.Ensure(ctx1, "14", pepEnsureRequest())
+	cancel1()
+	if err == nil {
+		t.Fatal("an interrupted cold start must fail closed")
+	}
+	if creates, deletes, _, _ := f.counts(); creates != 1 || deletes != 0 {
+		t.Fatalf("interrupted ensure: creates=%d deletes=%d, want the container kept", creates, deletes)
+	}
+
+	// The PEP converges; the next ensure's never-list is collected from a
+	// differently-ordered /networks answer: it must still reuse.
+	f.setHealth("healthy")
+	if _, err := f.b.Ensure(context.Background(), "14", pepEnsureRequest()); err != nil {
+		t.Fatalf("the ensure after convergence must reuse despite the permuted /networks order, got %v", err)
+	}
+	if creates, deletes, proxies, workers := f.counts(); creates != 1 || deletes != 0 || proxies != 1 || workers != 1 {
+		t.Fatalf("permuted /networks reuse: creates=%d deletes=%d proxy=%d worker=%d, want 1/0/1/1 (reuse, not recreate)", creates, deletes, proxies, workers)
+	}
+}
+
+// TestReusablePEPIDComparesCIDRListsAsSets: RHODAWK_PEP_NEVER_CIDRS and
+// RHODAWK_PEP_ALLOW_PRIVATE_CIDRS compare as canonical CIDR sets — the same
+// CIDRs in another order reuse, one added or removed CIDR rejects.
+func TestReusablePEPIDComparesCIDRListsAsSets(t *testing.T) {
+	f := newPEPReuseFixtureWithConfig(t, "15", func(cfg *DockerConfig) {
+		cfg.PEPAllowPrivateCIDRs = []string{"10.10.0.0/16", "192.168.0.0/16"}
+	}, false)
+	f.setHealth("healthy")
+	if _, err := f.b.Ensure(context.Background(), "15", pepEnsureRequest()); err != nil {
+		t.Fatalf("baseline ensure: %v", err)
+	}
+	f.mu.Lock()
+	spec := f.pepSpec
+	f.mu.Unlock()
+	if spec == nil {
+		t.Fatal("the fixture never captured the pep create spec")
+	}
+	want := pepReuseCheckFromSpec(spec)
+
+	neverList := pepEnvLookup(want.env, EnvPEPNeverCIDRs)
+	if neverList == "" || !strings.Contains(neverList, ",") {
+		t.Fatalf("the captured never-list %q must carry several CIDRs for this test", neverList)
+	}
+	privateList := pepEnvLookup(want.env, EnvPEPAllowPrivateCIDRs)
+	if privateList == "" || !strings.Contains(privateList, ",") {
+		t.Fatalf("the captured private opt-in %q must carry several CIDRs for this test", privateList)
+	}
+
+	setBody := func(mutate func(map[string]any)) func() {
+		f.setMutate(func(body map[string]any) map[string]any {
+			mutate(body)
+			return body
+		})
+		return func() { f.setMutate(nil) }
+	}
+
+	t.Run("never cidrs reordered reuse", func(t *testing.T) {
+		restore := setBody(func(b map[string]any) { mutateEnv(b, EnvPEPNeverCIDRs, rotateCIDRList(neverList)) })
+		defer restore()
+		if id := f.b.reusablePEPID(context.Background(), PEPName("15"), want); id == "" {
+			t.Fatal("the same CIDRs in a different order must not reject reuse")
+		}
+	})
+	t.Run("never cidrs added rejects", func(t *testing.T) {
+		restore := setBody(func(b map[string]any) { mutateEnv(b, EnvPEPNeverCIDRs, neverList+",198.51.100.0/24") })
+		defer restore()
+		if id := f.b.reusablePEPID(context.Background(), PEPName("15"), want); id != "" {
+			t.Fatal("an added never CIDR must reject reuse")
+		}
+	})
+	t.Run("never cidrs removed rejects", func(t *testing.T) {
+		restore := setBody(func(b map[string]any) { mutateEnv(b, EnvPEPNeverCIDRs, rotateCIDRList(neverList)+",203.0.113.0/24") })
+		defer restore()
+		// Rotating + adding differs by one CIDR from the original set: reject.
+		if id := f.b.reusablePEPID(context.Background(), PEPName("15"), want); id != "" {
+			t.Fatal("a changed never CIDR set must reject reuse")
+		}
+	})
+	t.Run("private cidrs reordered reuse", func(t *testing.T) {
+		restore := setBody(func(b map[string]any) { mutateEnv(b, EnvPEPAllowPrivateCIDRs, rotateCIDRList(privateList)) })
+		defer restore()
+		if id := f.b.reusablePEPID(context.Background(), PEPName("15"), want); id == "" {
+			t.Fatal("the same private opt-in CIDRs in a different order must not reject reuse")
+		}
+	})
+	t.Run("private cidrs removed rejects", func(t *testing.T) {
+		parts := strings.Split(privateList, ",")
+		restore := setBody(func(b map[string]any) { mutateEnv(b, EnvPEPAllowPrivateCIDRs, parts[0]) })
+		defer restore()
+		if id := f.b.reusablePEPID(context.Background(), PEPName("15"), want); id != "" {
+			t.Fatal("a removed private opt-in CIDR must reject reuse")
+		}
+	})
+	t.Run("other env stays exact", func(t *testing.T) {
+		restore := setBody(func(b map[string]any) {
+			env := b["Config"].(map[string]any)["Env"].([]any)
+			for i, e := range env {
+				if s, _ := e.(string); strings.HasPrefix(s, "RHODAWK_SCOPE_MANIFEST=") {
+					env[i] = "RHODAWK_SCOPE_MANIFEST=/etc/rhodawk/other.json"
+				}
+			}
+		})
+		defer restore()
+		if id := f.b.reusablePEPID(context.Background(), PEPName("15"), want); id != "" {
+			t.Fatal("non-CIDR env entries must still compare by exact string")
+		}
+	})
+}
+
+// TestNormalizePrefixSetCanonical pins the normalization itself: permuted
+// inputs produce byte-identical output, duplicates and covered prefixes are
+// dropped, and the result is sorted canonically.
+func TestNormalizePrefixSetCanonical(t *testing.T) {
+	a := []netip.Prefix{
+		netip.MustParsePrefix("172.18.0.0/16"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.31.7.0/24"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("172.31.7.0/24"),  // exact duplicate
+		netip.MustParsePrefix("172.31.7.42/32"), // covered by 172.31.7.0/24
+	}
+	b := []netip.Prefix{
+		netip.MustParsePrefix("172.31.7.42/32"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.31.7.0/24"),
+		netip.MustParsePrefix("172.18.0.0/16"),
+	}
+	na, nb := normalizePrefixSet(a), normalizePrefixSet(b)
+	if joinPrefixes(na) != joinPrefixes(nb) {
+		t.Fatalf("permuted inputs must normalize to identical output: %q vs %q", joinPrefixes(na), joinPrefixes(nb))
+	}
+	if got, want := joinPrefixes(na), "10.0.0.0/8,172.18.0.0/16,172.31.7.0/24,64:ff9b:1::/48"; got != want {
+		t.Fatalf("normalized set = %q, want the canonically sorted deduped set %q", got, want)
+	}
+	if len(normalizePrefixSet(nil)) != 0 {
+		t.Fatal("normalizing an empty set must stay empty")
 	}
 }

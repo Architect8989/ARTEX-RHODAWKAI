@@ -520,9 +520,13 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	var crossHostRedirect string
 	transport := s.fingerprintTransport(t.ID, sandboxPolicy)
 	defer transport.CloseIdleConnections()
+	// No http.Client.Timeout: its internal timer cancels the per-request dial
+	// context with context.Canceled (no deadline), which used to abort
+	// cold-start PEP provisioning through the sandbox dialer after ~3s even
+	// though the task was alive. reqCtx's 4s deadline bounds the whole fetch
+	// with an inspectable context.DeadlineExceeded instead.
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   3 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			req.URL.User = nil
 			req.Header.Del("Authorization")

@@ -1291,7 +1291,13 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	for k, v := range spec.Headers {
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
-	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
+	// No http.Client.Timeout: runCtx above already bounds every request with
+	// context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000)) — an
+	// inspectable context.DeadlineExceeded. The client's internal timer would
+	// instead cancel the per-request dial context with context.Canceled (no
+	// deadline), aborting cold-start PEP provisioning behind the sandbox
+	// dialer even though the task was alive.
+	client := &http.Client{}
 	// Every redirect hop goes through the target gate, as the rendered URL did.
 	client.CheckRedirect = intercept.RedirectCheck(key)
 	if intercept.ApplyAssessmentUserAgent(req) {

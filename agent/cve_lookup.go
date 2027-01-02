@@ -59,8 +59,14 @@ type cveLookupClient struct {
 func newCVELookupClient(client *http.Client, baseURL string, maxBytes int64, ttl time.Duration) *cveLookupClient {
 	policyAware := client == nil
 	if client == nil {
+		// No http.Client.Timeout: every fetch already runs under
+		// requestCtx = context.WithTimeout(ctx, cveLookupTimeout) — an
+		// inspectable context.DeadlineExceeded. The client's internal timer
+		// would instead cancel the per-request dial context with
+		// context.Canceled (no deadline), aborting cold-start PEP
+		// provisioning behind the sandbox dialer even though the task was
+		// alive.
 		client = &http.Client{
-			Timeout: cveLookupTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

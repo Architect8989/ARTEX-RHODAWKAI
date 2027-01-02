@@ -105,3 +105,38 @@ func joinPrefixes(ps []netip.Prefix) string {
 	}
 	return strings.Join(out, ",")
 }
+
+// normalizePrefixSet returns ps deduplicated and in a canonical order
+// (address bytes, then prefix length), with any prefix fully covered by an
+// earlier, shorter one dropped. Docker Engine answers GET /networks in an
+// arbitrary per-request order, so the never-prefix set collected from it must
+// be normalized before joinPrefixes renders ARTEX_NEVER_CIDRS /
+// RHODAWK_PEP_NEVER_CIDRS: otherwise the identical CIDR set re-orders on
+// every proxyNeverList / ensureTaskPEP call, and exact-string env comparisons
+// (the PEP container reuse identity, reusablePEPID) reject reuse each time —
+// one fresh container per call. Dropping a prefix covered by another is
+// semantics-preserving on a deny list (the cover denies the same range).
+func normalizePrefixSet(ps []netip.Prefix) []netip.Prefix {
+	out := slices.Clone(ps)
+	slices.SortFunc(out, func(a, b netip.Prefix) int {
+		if c := a.Addr().Compare(b.Addr()); c != 0 {
+			return c
+		}
+		return a.Bits() - b.Bits()
+	})
+	out = slices.CompactFunc(out, func(a, b netip.Prefix) bool { return a == b })
+	kept := out[:0]
+	for _, p := range out {
+		covered := false
+		for _, q := range kept {
+			if q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			kept = append(kept, p)
+		}
+	}
+	return kept
+}

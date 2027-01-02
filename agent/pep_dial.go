@@ -30,6 +30,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Rhodawk-AI/platform/intercept"
@@ -161,9 +162,9 @@ const ensurePEPTimeout = 150 * time.Second
 // 2.5s..5.4s, caller context canceled") before even a 1s-interval PEP
 // healthcheck could converge once. The caller's DEADLINE is dropped, its
 // CANCELLATION is kept (a watcher goroutine re-arms it on the detached
-// context): a stopped or cancelled task still aborts provisioning, so ensure
-// never leaks or hangs past shutdown. A caller deadline that already allows
-// the full budget is kept as-is.
+// context, keyed on context.Cause): a stopped or cancelled task still aborts
+// provisioning, so ensure never leaks or hangs past shutdown. A caller
+// deadline that already allows the full budget is kept as-is.
 func pepEnsureContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if dl, ok := ctx.Deadline(); ok && time.Until(dl) >= ensurePEPTimeout {
 		return context.WithTimeout(ctx, ensurePEPTimeout)
@@ -173,12 +174,18 @@ func pepEnsureContext(ctx context.Context) (context.Context, context.CancelFunc)
 		go func() {
 			select {
 			case <-ctx.Done():
-				// Re-arm CANCELLATION only: a parent whose DONE fired with
-				// DeadlineExceeded is exactly the short per-probe budget
-				// this drop exists to ignore, and a Done channel fires once
-				// — after it, the parent has no later cancellation left to
-				// propagate.
-				if errors.Is(ctx.Err(), context.Canceled) {
+				// Re-arm CANCELLATION, decided on the CAUSE, not the bare
+				// Done: only a DEADLINE firing is ignored — that is exactly
+				// the short per-probe budget this drop exists to ignore, and
+				// unlike it, any genuine cancellation (plain cancel, a
+				// WithCancelCause reason, shutdown) means the task context
+				// this source represents is gone. ensurePEPEndpoint already
+				// selects a task-lifetime context as the source, so a probe's
+				// http.Client{Timeout} timer — which cancels only the
+				// per-request dial context with plain Canceled — never gets
+				// here. A Done channel fires once: after it, the parent has
+				// no later cancellation left to propagate.
+				if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 					cancel()
 				}
 			case <-detached.Done():
@@ -227,10 +234,27 @@ func ensurePEPEndpoint(ctx context.Context, taskID string) (string, string, erro
 	if err != nil {
 		return "", "", fmt.Errorf("%s: cannot read the task scope to provision the PEP: %v (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
 	}
+	// Provisioning cancels on the TASK-LIFETIME context, never on the dial
+	// context alone: net/http's client timer (http.Client{Timeout}) cancels
+	// only the per-request dial context — with context.Canceled and no
+	// deadline — which is one probe giving up, not the task stopping. The
+	// task-lifetime context (recorded by inheritSandboxRunInfo on every dial
+	// context derived from a session) survives it; when no lifecycle context
+	// was recorded, the dial context itself remains the cancellation source.
+	// Live-verified failure this replaced: a 3-5s Client.Timeout probe killed
+	// every cold start ("health wait interrupted after 2.6s..5.3s, caller
+	// context canceled") even though the task was alive.
+	cancelSrc := ctx
+	if lifecycle, ok := SandboxLifecycleContextFrom(ctx); ok {
+		cancelSrc = lifecycle
+	}
+	if err := cancelSrc.Err(); err != nil {
+		return "", "", fmt.Errorf("%s: the task context is already done (%v), cannot provision the task PEP (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
+	}
 	// Provisioning is bounded by ensurePEPTimeout, not by a short per-probe
-	// deadline the caller's context may carry (pepEnsureContext detaches it);
+	// deadline any of the contexts may carry (pepEnsureContext detaches it);
 	// task-level cancellation still propagates.
-	ectx, cancel := pepEnsureContext(ctx)
+	ectx, cancel := pepEnsureContext(cancelSrc)
 	defer cancel()
 	req := sandbox.EnsureRequest{
 		ScopeDomains:        info.ScopeDomains,
@@ -277,11 +301,63 @@ func pepDialRouting(ctx context.Context, taskID string) (pepURL, token string, o
 		// and use the endpoint it reports. Every ensure failure is
 		// fail-closed — provisioning trouble never widens into a
 		// direct dial.
-		pepURL, token, ferr := ensurePEPEndpoint(ctx, taskID)
+		pepURL, token, ferr := ensurePEPEndpointShared(ctx, taskID)
 		if ferr != nil {
 			return "", "", true, ferr
 		}
 		return pepURL, token, true, nil
 	}
 	return "", "", false, nil
+}
+
+// pepEnsureCall is one in-flight cold-start provisioning of a task. Every
+// panel-side dialer of the same task shares it: N probes firing at cold start
+// (health-probe loops, fingerprinting, cve_lookup) would otherwise each open
+// their own runner ensure and race the same task's container lifecycle. A
+// waiter that gives up — its own probe budget, its own dial context — fails
+// closed at once without disturbing the leader, whose provisioning is bound
+// by the leader's task-lifetime context, not by any waiter.
+type pepEnsureCall struct {
+	done  chan struct{}
+	url   string
+	token string
+	err   error
+}
+
+var (
+	pepEnsureMu    sync.Mutex
+	pepEnsureInFly = map[string]*pepEnsureCall{}
+)
+
+// ensurePEPEndpointShared runs ensurePEPEndpoint at most once per task at a
+// time. The leader runs it inline (no extra goroutine); its result — bound
+// endpoint or fail-closed error — is shared with concurrent dialers of the
+// same task. The map entry is removed the moment the call completes, so a
+// failed ensure is retried by the next dial rather than memoized.
+func ensurePEPEndpointShared(ctx context.Context, taskID string) (string, string, error) {
+	pepEnsureMu.Lock()
+	call, flying := pepEnsureInFly[taskID]
+	if !flying {
+		call = &pepEnsureCall{done: make(chan struct{})}
+		pepEnsureInFly[taskID] = call
+	}
+	pepEnsureMu.Unlock()
+	if flying {
+		select {
+		case <-call.done:
+			return call.url, call.token, call.err
+		case <-ctx.Done():
+			// This dialer gave up (probe budget, client timer): fail closed
+			// now. The leader keeps provisioning on the task's lifetime
+			// context and binds the endpoint for the next dial.
+			return "", "", fmt.Errorf("%s: cold-start provisioning of task %s is still in flight and this dial gave up waiting (no direct egress fallback)", ErrPEPRequiredUnavailable, taskID)
+		}
+	}
+	url, token, err := ensurePEPEndpoint(ctx, taskID)
+	pepEnsureMu.Lock()
+	delete(pepEnsureInFly, taskID)
+	pepEnsureMu.Unlock()
+	call.url, call.token, call.err = url, token, err
+	close(call.done)
+	return url, token, err
 }

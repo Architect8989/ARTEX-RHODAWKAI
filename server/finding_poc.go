@@ -813,7 +813,12 @@ func executeVerifyReplay(
 
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   stepTimeout,
+		// No http.Client.Timeout: every step's request already carries its own
+		// stepCtx deadline (context.WithTimeout(stepTimeout) below) — an
+		// inspectable context.DeadlineExceeded. The client's internal timer
+		// would instead cancel the per-request dial context with
+		// context.Canceled, aborting cold-start PEP provisioning behind the
+		// sandbox dialer even though the task was alive.
 		// Never follow redirects automatically: prevents cross-origin SSRF and
 		// preserves exact status/Location replay semantics.
 		CheckRedirect: func(*http.Request, []*http.Request) error {
