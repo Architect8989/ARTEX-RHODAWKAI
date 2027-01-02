@@ -358,11 +358,19 @@ func panelDialProtocol(toolName string) string {
 }
 
 func inheritSandboxRunInfo(ctx, fallback context.Context) context.Context {
-	if _, ok := SandboxRunInfoFromContext(ctx); ok {
-		return ctx
-	}
 	if info, ok := SandboxRunInfoFromContext(fallback); ok {
-		return context.WithValue(ctx, sandboxCtxKey{}, info)
+		if _, ok := SandboxRunInfoFromContext(ctx); !ok {
+			ctx = context.WithValue(ctx, sandboxCtxKey{}, info)
+		}
+		// Record the task-lifetime context the dial context was derived from:
+		// the dial context itself is whatever net/http derived per request, so
+		// a client timer (http.Client{Timeout}) cancels it — context.Canceled,
+		// no deadline — while the task is alive. Cold-start provisioning
+		// (ensurePEPEndpoint) cancels on this context instead.
+		if _, ok := SandboxLifecycleContextFrom(ctx); !ok {
+			ctx = context.WithValue(ctx, sandboxLifecycleKey{}, fallback)
+		}
+		return ctx
 	}
 	return ctx
 }
@@ -715,6 +723,34 @@ type SandboxRunInfo struct {
 }
 
 type sandboxCtxKey struct{}
+
+// sandboxLifecycleKey records the task-lifetime context a derived dial
+// context was made from (see inheritSandboxRunInfo).
+type sandboxLifecycleKey struct{}
+
+// WithSandboxLifecycleContext records taskCtx as the task-lifetime context of
+// a derived dial context: the context whose cancellation means "the task is
+// gone", as opposed to the per-dial context net/http derives per request —
+// which a client timer (http.Client{Timeout}) cancels with context.Canceled
+// while the task is perfectly alive. Cold-start PEP provisioning cancels on
+// this context, never on one probe's client timer.
+func WithSandboxLifecycleContext(ctx, taskCtx context.Context) context.Context {
+	if taskCtx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, sandboxLifecycleKey{}, taskCtx)
+}
+
+// SandboxLifecycleContextFrom returns the task-lifetime context recorded on a
+// derived dial context (false when the dial context was not derived through
+// inheritSandboxRunInfo — callers then fall back to their own context).
+func SandboxLifecycleContextFrom(ctx context.Context) (context.Context, bool) {
+	lc, ok := ctx.Value(sandboxLifecycleKey{}).(context.Context)
+	if !ok || lc == nil {
+		return nil, false
+	}
+	return lc, true
+}
 
 // WithSandboxRunInfo attaches per-task sandbox metadata to ctx.
 func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Context {

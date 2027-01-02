@@ -170,3 +170,174 @@ func TestPEPEnsureContextSemantics(t *testing.T) {
 		}
 	})
 }
+
+// TestPEPEnsureSurvivesClientTimerAbortion is the live-verified regression:
+// net/http's http.Client{Timeout} timer cancels the per-request DIAL context
+// with context.Canceled (no deadline) while the task is perfectly alive —
+// which used to abort cold-start provisioning after 3-5s. With the dial
+// context derived through inheritSandboxRunInfo, provisioning cancels on the
+// task-lifetime context instead: a poisoned dial context must not abort the
+// ensure, while cancelling the task-lifetime context itself still must.
+func TestPEPEnsureSurvivesClientTimerAbortion(t *testing.T) {
+	requireSandboxForTest(t)
+	pepCleanup(t)
+	sandbox.SetPEPModeEnabled(true)
+
+	srv, _ := targetServer(t, "", "")
+	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
+	runner := &slowEnsureRunner{ensureRunner: ensureRunner{endpoint: pep.url}, delay: 300 * time.Millisecond}
+
+	t.Run("client timer cancel on the dial context does not abort", func(t *testing.T) {
+		SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+		t.Cleanup(func() { sandbox.RecordPanelPEPProxy("pep-ct-a", "", "") })
+
+		session := pepFetchContext()
+		// Exactly what net/http's client timer leaves behind: a canceled
+		// child of the tool context — context.Canceled, no deadline.
+		dial, poison := context.WithCancel(session)
+		go func() {
+			time.Sleep(60 * time.Millisecond)
+			poison()
+		}()
+		dial = inheritSandboxRunInfo(dial, session)
+
+		start := time.Now()
+		pepURL, _, ok, err := pepDialRouting(dial, "pep-ct-a")
+		elapsed := time.Since(start)
+		if err != nil || !ok {
+			t.Fatalf("a probe's client-timer cancel must not abort cold start, got ok=%t err=%v (%v)", ok, err, elapsed)
+		}
+		if pepURL != pep.url {
+			t.Fatalf("endpoint = %q, want %q", pepURL, pep.url)
+		}
+		if got := sandbox.PanelPEPProxyURL("pep-ct-a"); got != pep.url {
+			t.Fatalf("the provisioned endpoint was not recorded: %q", got)
+		}
+	})
+
+	t.Run("task-lifetime cancellation still aborts", func(t *testing.T) {
+		SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+		t.Cleanup(func() { sandbox.RecordPanelPEPProxy("pep-ct-b", "", "") })
+
+		// The task-lifetime context (what the lifecycle source records) is
+		// cancellable: a stopped task cancels it while the per-dial child
+		// this test builds stays around.
+		session, sessionCancel := context.WithCancel(pepFetchContext())
+		defer sessionCancel()
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			sessionCancel()
+		}()
+		dialChild, dialChildCancel := context.WithCancel(session)
+		defer dialChildCancel()
+		dctx := inheritSandboxRunInfo(dialChild, session)
+
+		start := time.Now()
+		_, _, _, err := pepDialRouting(dctx, "pep-ct-b")
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatal("a stopped task's ensure must fail closed")
+		}
+		if !strings.Contains(err.Error(), "PEP_REQUIRED_UNAVAILABLE") {
+			t.Fatalf("err = %v, want the fail-closed marker", err)
+		}
+		if elapsed > 1500*time.Millisecond {
+			t.Fatalf("the cancelled task's ensure took %v — must abort with the task", elapsed)
+		}
+		if got := sandbox.PanelPEPProxyURL("pep-ct-b"); got != "" {
+			t.Fatalf("a cancelled task's ensure must not bind an endpoint, got %q", got)
+		}
+	})
+}
+
+// TestPEPEnsureSingleFlight: concurrent cold-start dialers of one task share
+// a single in-flight ensure. A waiter that gives up (its own probe budget)
+// fails closed at once without disturbing the leader; the leader's result is
+// shared and the endpoint is bound exactly once.
+func TestPEPEnsureSingleFlight(t *testing.T) {
+	requireSandboxForTest(t)
+	pepCleanup(t)
+	sandbox.SetPEPModeEnabled(true)
+	t.Cleanup(func() { sandbox.RecordPanelPEPProxy("pep-sf", "", "") })
+
+	srv, _ := targetServer(t, "", "")
+	pep := newPEPMockProxy(t, map[string]string{"allowed.example": srv.Listener.Addr().String()}, nil)
+	runner := &slowEnsureRunner{ensureRunner: ensureRunner{endpoint: pep.url}, delay: 400 * time.Millisecond}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+
+	ctx := pepFetchContext()
+	type outcome struct {
+		url string
+		err error
+	}
+	leader := make(chan outcome, 1)
+	go func() {
+		url, _, _, err := pepDialRouting(ctx, "pep-sf")
+		leader <- outcome{url, err}
+	}()
+	time.Sleep(80 * time.Millisecond) // the leader is in-flight
+
+	// A concurrent probe with its own short budget gives up while the leader
+	// keeps provisioning.
+	waiterCtx, waiterCancel := context.WithTimeout(ctx, 60*time.Millisecond)
+	start := time.Now()
+	_, _, _, waiterErr := pepDialRouting(waiterCtx, "pep-sf")
+	waiterElapsed := time.Since(start)
+	waiterCancel()
+	if waiterErr == nil {
+		t.Fatal("the giving-up waiter must fail closed")
+	}
+	if !strings.Contains(waiterErr.Error(), "PEP_REQUIRED_UNAVAILABLE") {
+		t.Fatalf("waiter err = %v, want the fail-closed marker", waiterErr)
+	}
+	if waiterElapsed > 300*time.Millisecond {
+		t.Fatalf("the waiter waited %v — it must give up at its own budget, not block on the leader", waiterElapsed)
+	}
+
+	select {
+	case res := <-leader:
+		if res.err != nil {
+			t.Fatalf("the leader's ensure must succeed, got %v", res.err)
+		}
+		if res.url != pep.url {
+			t.Fatalf("leader endpoint = %q, want %q", res.url, pep.url)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the leader never completed")
+	}
+	if ensures, _ := runner.ensureCalls(); ensures != 1 {
+		t.Fatalf("ensure calls = %d, want exactly 1 shared call", ensures)
+	}
+	if got := sandbox.PanelPEPProxyURL("pep-sf"); got != pep.url {
+		t.Fatalf("the provisioned endpoint was not recorded: %q", got)
+	}
+
+	// The completed ensure left no in-flight entry: the next dial binds
+	// without a second provisioning call.
+	if _, _, _, err := pepDialRouting(context.Background(), "pep-sf"); err != nil {
+		t.Fatalf("the follow-up dial must reuse the bound endpoint, got %v", err)
+	}
+	if ensures, _ := runner.ensureCalls(); ensures != 1 {
+		t.Fatalf("ensure calls = %d after the bound-endpoint dial, want still 1", ensures)
+	}
+}
+
+// TestPEPEnsureContextCauseSemantics: the watcher decides on context.Cause —
+// a deadline firing is dropped (it is the per-probe budget), any genuine
+// cancellation — plain cancel or a WithCancelCause reason — forwards.
+func TestPEPEnsureContextCauseSemantics(t *testing.T) {
+	parent, cancelParent := context.WithCancelCause(context.Background())
+	ectx, cancel := pepEnsureContext(parent)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		<-ectx.Done()
+		close(done)
+	}()
+	cancelParent(errors.New("task stopped"))
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("a custom cancellation cause must abort the ensure context")
+	}
+}

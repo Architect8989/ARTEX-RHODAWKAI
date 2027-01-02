@@ -1139,7 +1139,13 @@ func (b *DockerBackend) collectDockerNeverPrefixesWithCapture(ctx context.Contex
 		return nil, false, fmt.Errorf("network %s: no subnet found", b.cfg.CaptureNet)
 	}
 	never, _ = withNAT64Never(never, nil)
-	return never, capture, nil
+	// Docker Engine answers GET /networks in an arbitrary per-request order;
+	// the collected set must be canonical before it becomes ARTEX_NEVER_CIDRS
+	// / RHODAWK_PEP_NEVER_CIDRS, or the identical CIDR set re-orders on every
+	// proxyNeverList / ensureTaskPEP call and the PEP container reuse identity
+	// (reusablePEPID's exact env comparison) rejects reuse each time —
+	// one fresh container per call (live-verified: 14 starts / 2 manifests).
+	return normalizePrefixSet(never), capture, nil
 }
 
 func (b *DockerBackend) connectNetwork(ctx context.Context, netName, containerID string) error {
