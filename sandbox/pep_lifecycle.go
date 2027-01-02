@@ -14,11 +14,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -311,6 +313,13 @@ func pepEnv(b *DockerBackend, never string) []string {
 // ensureTaskPEP provisions artex-pep-<task> and waits for its strict 3-plane
 // healthcheck. Caller holds tc.cleanupMu and has already staged the manifest.
 //
+// An existing runner-managed container whose spec still matches and whose
+// healthcheck is still converging (health "starting", or "healthy" after an
+// interrupted wait) is reused: it is waited on, not destroyed and recreated —
+// a caller deadline that interrupts the wait must never turn cold start into
+// a destroy/recreate thrash loop (see reusablePEPID). Exited, dead, unhealthy
+// or spec-mismatched containers are still removed and recreated.
+//
 // The container is dual-homed: NetworkMode is the task network (created with
 // it, so the worker and the egress proxy reach its planes by task-network IP)
 // and egress-net is connected next, where the PEP dials scoped targets. The
@@ -320,17 +329,12 @@ func pepEnv(b *DockerBackend, never string) []string {
 // user with restart "no", exactly like the compose service.
 //
 // Fail closed: every failure removes the container and returns an error, and
-// the caller refuses to create the egress proxy or the worker.
+// the caller refuses to create the egress proxy or the worker — except that a
+// wait interrupted by the CALLER's own deadline or cancellation leaves a still
+// converging container in place for the next ensure to reuse.
 func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, netName, never string) (string, error) {
 	taskID := tc.taskID
 	pepName := PEPName(taskID)
-	// The old PEP goes first: it must not outlive a failed replacement, and
-	// the name must be free for the recreate (createContainer reclaims only
-	// runner-owned holders; removing up front keeps that path quiet).
-	if err := b.removeContainer(ctx, pepName); err != nil {
-		log.Printf("[runner] remove stale pep %s before create: %v", pepName, err)
-	}
-	tc.pepID, tc.pepAddr = "", ""
 
 	// Runner-local state dirs. The PEP user (10003:10003) owns them; the
 	// chown is best-effort exactly like the workspace/audit chowns above —
@@ -391,15 +395,63 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 			},
 		},
 		// The exact 3-plane healthcheck of the compose services (planes accept
-		// TCP, public CA exported as PEM, ledger flushed its BOOT entry).
+		// TCP, public CA exported as PEM, ledger flushed its BOOT entry), with
+		// a converged-on cold-start timing instead of compose's: Interval is
+		// 1s so the FIRST probe ticks ~1s after start — compose's 5s interval
+		// meant any caller budget below ~5s (fast HTTP probes, target health
+		// checks, fingerprinting) always cancelled before the PEP could report
+		// healthy even once. Timeout 3s still bounds a hung probe; StartPeriod
+		// keeps the 15s boot grace; Retries 60 keeps the unhealthy grace
+		// window at the same ~60s posture the 5s×12 compose check had.
 		"Healthcheck": map[string]any{
 			"Test":        []string{"CMD-SHELL", "python3 -c \"import socket; [socket.create_connection(('127.0.0.1', p), 3).close() for p in (8080, 53, 1080)]\" && grep -q 'BEGIN CERTIFICATE' /etc/rhodawk/ca-pub/mitmproxy-ca-cert.pem && [ -s /var/log/rhodawk-proxy/audit_chain.jsonl ]"},
-			"Interval":    int64(5 * time.Second),
-			"Timeout":     int64(5 * time.Second),
-			"Retries":     12,
+			"Interval":    int64(1 * time.Second),
+			"Timeout":     int64(3 * time.Second),
+			"Retries":     60,
 			"StartPeriod": int64(15 * time.Second),
 		},
 	}
+	// Cold-start reuse (thrash fix): an artex-pep-<task> this runner created
+	// with an identical spec and whose healthcheck is still converging
+	// (Docker health "starting" — or already "healthy", because the previous
+	// waiter was interrupted right before the flip) is WAITED ON here, never
+	// destroyed and recreated. Before this block every ensure began with an
+	// unconditional remove, so a wait interrupted by a short caller deadline
+	// (a 3-5s probe budget) made the next probe recreate the container: one
+	// fresh BOOT entry per probe, 16+ per task. A container that is exited,
+	// dead, unhealthy, or spec-mismatched is still removed and recreated
+	// below — the reuse never substitutes for the fail-closed verdicts.
+	if pid := b.reusablePEPID(ctx, pepName, pepReuseCheckFromSpec(spec)); pid != "" {
+		tc.pepID = pid
+		if err := b.waitPEPHealthy(ctx, pepName); err != nil {
+			// Same keep rule as the create path below: an interrupted wait
+			// (the caller's deadline or cancellation, not a PEP failure)
+			// leaves the converging container for the next ensure to reuse.
+			if ctx.Err() == nil || !b.pepConverging(ctx, pid) {
+				b.removeContainer(ctx, pid)
+				tc.pepID = ""
+			}
+			return "", err
+		}
+		addr, _ := b.containerAddr(ctx, pid, netName)
+		if addr != "" {
+			tc.pepAddr = addr
+			return addr, nil
+		}
+		// Healthy on the 3 planes but addressless on the task network:
+		// broken — fall through to the recreate below.
+		b.removeContainer(ctx, pid)
+		tc.pepID = ""
+		log.Printf("[runner] reused pep %s has no address on %s (fail closed); recreating", pepName, netName)
+	}
+
+	// The old PEP goes first: it must not outlive a failed replacement, and
+	// the name must be free for the recreate (createContainer reclaims only
+	// runner-owned holders; removing up front keeps that path quiet).
+	if err := b.removeContainer(ctx, pepName); err != nil {
+		log.Printf("[runner] remove stale pep %s before create: %v", pepName, err)
+	}
+	tc.pepID, tc.pepAddr = "", ""
 	pid, err := b.createContainer(ctx, pepName, spec)
 	if err != nil {
 		return "", fmt.Errorf("create pep %s: %w", pepName, err)
@@ -414,8 +466,18 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	}
 	tc.pepID = pid
 	if err := b.waitPEPHealthy(ctx, pepName); err != nil {
-		b.removeContainer(ctx, pid)
-		tc.pepID = ""
+		// Fail closed, with one exception: an INTERRUPTED wait (the caller's
+		// deadline or cancellation, not a PEP failure) keeps a container that
+		// is still converging. With the caller's context already dead the
+		// remove itself usually fails silently anyway, leaving a running PEP
+		// the next ensure then destroyed and recreated — the recreate-per-probe
+		// BOOT thrash. Reuse-by-name (above) picks it up again; the tracked
+		// pepID keeps task teardown able to remove it. A wait that failed on
+		// the PEP itself (cap expired, container exited) removes it as before.
+		if ctx.Err() == nil || !b.pepConverging(ctx, pid) {
+			b.removeContainer(ctx, pid)
+			tc.pepID = ""
+		}
 		return "", err
 	}
 	addr, _ := b.containerAddr(ctx, pid, netName)
@@ -426,6 +488,302 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	}
 	tc.pepAddr = addr
 	return addr, nil
+}
+
+// pepReuseCheck is the container identity reusablePEPID vouches for. It is
+// derived from the exact create spec ensureTaskPEP is about to apply
+// (pepReuseCheckFromSpec), so the reuse decision can never drift from what
+// would be created: image, user, env, labels, binds, task network, restart
+// policy, healthcheck test and timing — and the absence of any
+// privileged/capability/DNS override.
+type pepReuseCheck struct {
+	image       string
+	user        string
+	env         []string
+	labels      map[string]string
+	binds       []string
+	network     string
+	restart     string
+	healthTest  []string
+	interval    int64
+	timeout     int64
+	startPeriod int64
+	retries     int
+}
+
+// pepReuseCheckFromSpec extracts the reuse identity from the create spec map.
+// The spec is built with concrete Go types ([]string, int64); a spec that
+// round-tripped through encoding/json carries []any/float64 instead, so every
+// list/number is coerced — a silently zeroed check would reject every reuse.
+func pepReuseCheckFromSpec(spec map[string]any) pepReuseCheck {
+	check := pepReuseCheck{
+		image: specString(spec, "Image"),
+		user:  specString(spec, "User"),
+	}
+	check.env = specStrings(spec["Env"])
+	check.labels = specLabels(spec["Labels"])
+	if hc, ok := spec["Healthcheck"].(map[string]any); ok {
+		check.healthTest = specStrings(hc["Test"])
+		check.interval = specInt(hc["Interval"])
+		check.timeout = specInt(hc["Timeout"])
+		check.startPeriod = specInt(hc["StartPeriod"])
+		check.retries = int(specInt(hc["Retries"]))
+	}
+	if hc, ok := spec["HostConfig"].(map[string]any); ok {
+		check.network = specString(hc, "NetworkMode")
+		check.binds = specStrings(hc["Binds"])
+		if rp, ok := hc["RestartPolicy"].(map[string]any); ok {
+			check.restart = specString(rp, "Name")
+		}
+	}
+	return check
+}
+
+// specString reads one string value from a spec map.
+func specString(spec map[string]any, key string) string {
+	s, _ := spec[key].(string)
+	return s
+}
+
+// specStrings coerces a spec value into []string.
+func specStrings(v any) []string {
+	switch s := v.(type) {
+	case []string:
+		return s
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, e := range s {
+			str, _ := e.(string)
+			out = append(out, str)
+		}
+		return out
+	}
+	return nil
+}
+
+// specLabels coerces a spec value into map[string]string.
+func specLabels(v any) map[string]string {
+	switch m := v.(type) {
+	case map[string]string:
+		return m
+	case map[string]any:
+		out := make(map[string]string, len(m))
+		for k, e := range m {
+			s, _ := e.(string)
+			out[k] = s
+		}
+		return out
+	}
+	return nil
+}
+
+// specInt coerces a spec number (int64 as built, float64 from JSON).
+func specInt(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	}
+	return 0
+}
+
+// pepInspect is the subset of Docker's container inspect the PEP reuse and
+// convergence decisions read.
+type pepInspect struct {
+	id         string
+	status     string // State.Status
+	health     string // State.Health.Status
+	image      string // Config.Image
+	user       string // Config.User
+	env        []string
+	labels     map[string]string
+	healthTest []string
+	// Healthcheck timing as Docker stores it: nanoseconds.
+	interval, timeout, startPeriod int64
+	retries                        int
+	network                        string
+	binds                          []string
+	restart                        string
+	privileged                     bool
+	capAdd, capDrop, dns           []string
+}
+
+var errPEPContainerMissing = errors.New("container missing")
+
+// inspectPEPState inspects one container and decodes the pepInspect subset.
+func (b *DockerBackend) inspectPEPState(ctx context.Context, idOrName string) (*pepInspect, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(idOrName)+"/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errPEPContainerMissing
+	}
+	if resp.StatusCode >= 300 || readErr != nil {
+		return nil, fmt.Errorf("inspect container %s: HTTP %d: %s", idOrName, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var decoded struct {
+		ID    string `json:"Id"`
+		State struct {
+			Status string `json:"Status"`
+			Health struct {
+				Status string `json:"Status"`
+			} `json:"Health"`
+		} `json:"State"`
+		Config struct {
+			Image       string            `json:"Image"`
+			User        string            `json:"User"`
+			Env         []string          `json:"Env"`
+			Labels      map[string]string `json:"Labels"`
+			Healthcheck struct {
+				Test        []string `json:"Test"`
+				Interval    int64    `json:"Interval"`
+				Timeout     int64    `json:"Timeout"`
+				Retries     int      `json:"Retries"`
+				StartPeriod int64    `json:"StartPeriod"`
+			} `json:"Healthcheck"`
+		} `json:"Config"`
+		HostConfig struct {
+			NetworkMode   json.RawMessage `json:"NetworkMode"`
+			Binds         []string        `json:"Binds"`
+			RestartPolicy struct {
+				Name string `json:"Name"`
+			} `json:"RestartPolicy"`
+			Privileged bool     `json:"Privileged"`
+			CapAdd     []string `json:"CapAdd"`
+			CapDrop    []string `json:"CapDrop"`
+			Dns        []string `json:"Dns"`
+		} `json:"HostConfig"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil, fmt.Errorf("decode container %s inspect: %w", idOrName, err)
+	}
+	out := &pepInspect{
+		id:          decoded.ID,
+		status:      decoded.State.Status,
+		health:      decoded.State.Health.Status,
+		image:       decoded.Config.Image,
+		user:        decoded.Config.User,
+		env:         decoded.Config.Env,
+		labels:      decoded.Config.Labels,
+		healthTest:  decoded.Config.Healthcheck.Test,
+		interval:    decoded.Config.Healthcheck.Interval,
+		timeout:     decoded.Config.Healthcheck.Timeout,
+		startPeriod: decoded.Config.Healthcheck.StartPeriod,
+		retries:     decoded.Config.Healthcheck.Retries,
+		binds:       decoded.HostConfig.Binds,
+		restart:     decoded.HostConfig.RestartPolicy.Name,
+		privileged:  decoded.HostConfig.Privileged,
+		capAdd:      decoded.HostConfig.CapAdd,
+		capDrop:     decoded.HostConfig.CapDrop,
+		dns:         decoded.HostConfig.Dns,
+	}
+	// NetworkMode is a plain name for named networks; some API versions wrap
+	// container: modes in an object carrying Name.
+	var nm any
+	if json.Unmarshal(decoded.HostConfig.NetworkMode, &nm) == nil {
+		switch v := nm.(type) {
+		case string:
+			out.network = v
+		case map[string]any:
+			out.network, _ = v["Name"].(string)
+		}
+	}
+	return out, nil
+}
+
+// reusablePEPID reports the id of an existing artex-pep-<task> container that
+// is safe to wait on instead of recreating: runner-managed, running, its
+// Docker healthcheck still converging (health "starting") or already
+// "healthy", and matching the create spec on EVERY setting an inspect can
+// carry — image, user, env, labels, binds, task network, restart policy,
+// healthcheck test and timing, and no privileged/capability/DNS override.
+// Anything else — missing, exited, dead, unhealthy, or mismatched (including
+// a container created by an older runner with the 5s healthcheck interval) —
+// returns "": the caller recreates from the current spec, the only state it
+// can vouch for (the same never-adopt-what-you-cannot-see discipline as
+// createContainer's 409 reclaim). Reuse is an optimization, never a bypass:
+// the caller still fails closed when the wait itself fails.
+func (b *DockerBackend) reusablePEPID(ctx context.Context, pepName string, want pepReuseCheck) string {
+	cur, err := b.inspectPEPState(ctx, pepName)
+	if err != nil {
+		if !errors.Is(err, errPEPContainerMissing) {
+			log.Printf("[runner] pep %s reuse check failed (%v); recreating", pepName, err)
+		}
+		return ""
+	}
+	notReusable := func(reason string) string {
+		log.Printf("[runner] pep %s not reusable (%s); recreating", pepName, reason)
+		return ""
+	}
+	if cur.status != "running" {
+		return notReusable("state " + cur.status)
+	}
+	if cur.health != "starting" && cur.health != "healthy" {
+		return notReusable("health " + cur.health)
+	}
+	if cur.image != want.image {
+		return notReusable("image mismatch")
+	}
+	if cur.user != want.user {
+		return notReusable("user mismatch")
+	}
+	for _, kv := range want.env {
+		if !slices.Contains(cur.env, kv) {
+			return notReusable("env mismatch on " + kv)
+		}
+	}
+	for k, v := range want.labels {
+		if cur.labels[k] != v {
+			return notReusable("label mismatch on " + k)
+		}
+	}
+	for _, bind := range want.binds {
+		if !slices.Contains(cur.binds, bind) {
+			return notReusable("bind mismatch on " + bind)
+		}
+	}
+	if cur.network != want.network {
+		return notReusable("network mismatch")
+	}
+	if cur.restart != want.restart {
+		return notReusable("restart policy mismatch")
+	}
+	if cur.privileged {
+		return notReusable("privileged container")
+	}
+	if len(cur.capAdd) > 0 || len(cur.capDrop) > 0 {
+		return notReusable("capability override")
+	}
+	if len(cur.dns) > 0 {
+		return notReusable("dns override")
+	}
+	if !slices.Equal(cur.healthTest, want.healthTest) {
+		return notReusable("healthcheck test mismatch")
+	}
+	if cur.interval != want.interval || cur.timeout != want.timeout ||
+		cur.startPeriod != want.startPeriod || cur.retries != want.retries {
+		return notReusable("healthcheck timing mismatch")
+	}
+	return cur.id
+}
+
+// pepConverging reports whether the PEP container is still running with its
+// Docker healthcheck in "starting" — still converging toward healthy, safe to
+// leave running for the next ensure to reuse instead of destroying on an
+// interrupted wait. Inspecting after a caller cancellation needs a detached,
+// bounded context: the caller's own context is already done exactly when this
+// check runs.
+func (b *DockerBackend) pepConverging(ctx context.Context, id string) bool {
+	ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	cur, err := b.inspectPEPState(ictx, id)
+	return err == nil && cur.status == "running" && cur.health == "starting"
 }
 
 // waitPEPHealthy polls the 3-plane healthcheck until healthy, failing closed

@@ -24,6 +24,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -150,6 +151,50 @@ type EnsureProvisioner interface {
 // closed and the next dial retries.
 const ensurePEPTimeout = 150 * time.Second
 
+// pepEnsureContext bounds one lazy cold-start provisioning call by
+// ensurePEPTimeout WITHOUT inheriting a shorter caller deadline: a child
+// context can never extend its parent's deadline, and the panel-side dialers
+// arrive on contexts that carry per-probe budgets far below it — target
+// health probes (3s, server/target_health_probe.go), target fingerprinting
+// (4s, server/target_fingerprint.go), cve_lookup (5s, agent/cve_lookup.go) —
+// so cold start used to abort after ~3-5s ("health wait interrupted after
+// 2.5s..5.4s, caller context canceled") before even a 1s-interval PEP
+// healthcheck could converge once. The caller's DEADLINE is dropped, its
+// CANCELLATION is kept (a watcher goroutine re-arms it on the detached
+// context): a stopped or cancelled task still aborts provisioning, so ensure
+// never leaks or hangs past shutdown. A caller deadline that already allows
+// the full budget is kept as-is.
+func pepEnsureContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) >= ensurePEPTimeout {
+		return context.WithTimeout(ctx, ensurePEPTimeout)
+	}
+	detached, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	if ctx.Done() != nil {
+		go func() {
+			select {
+			case <-ctx.Done():
+				// Re-arm CANCELLATION only: a parent whose DONE fired with
+				// DeadlineExceeded is exactly the short per-probe budget
+				// this drop exists to ignore, and a Done channel fires once
+				// — after it, the parent has no later cancellation left to
+				// propagate.
+				if errors.Is(ctx.Err(), context.Canceled) {
+					cancel()
+				}
+			case <-detached.Done():
+			}
+		}()
+	}
+	ectx, ecancel := context.WithTimeout(detached, ensurePEPTimeout)
+	// The returned cancel releases BOTH timeouts, so the watcher goroutine
+	// always exits: either the caller's cancellation fires it (cancel() →
+	// detached.Done()) or the ensure completes and the caller defers cancel.
+	return ectx, func() {
+		ecancel()
+		cancel()
+	}
+}
+
 // ensurePEPEndpoint provisions the task's sandbox when a panel-side dialer
 // needs the PEP chain and no endpoint is bound yet (no Bash command has run,
 // so no exec response has reported one). The ensure request carries the
@@ -182,7 +227,10 @@ func ensurePEPEndpoint(ctx context.Context, taskID string) (string, string, erro
 	if err != nil {
 		return "", "", fmt.Errorf("%s: cannot read the task scope to provision the PEP: %v (no direct egress fallback)", ErrPEPRequiredUnavailable, err)
 	}
-	ectx, cancel := context.WithTimeout(ctx, ensurePEPTimeout)
+	// Provisioning is bounded by ensurePEPTimeout, not by a short per-probe
+	// deadline the caller's context may carry (pepEnsureContext detaches it);
+	// task-level cancellation still propagates.
+	ectx, cancel := pepEnsureContext(ctx)
 	defer cancel()
 	req := sandbox.EnsureRequest{
 		ScopeDomains:        info.ScopeDomains,
