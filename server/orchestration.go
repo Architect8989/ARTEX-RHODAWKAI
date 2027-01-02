@@ -1064,13 +1064,6 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
-				// PR16 auto-trigger (best-effort): with the validator wired, a newly
-				// verified finding runs the 5-gate platform validation in the
-				// background so platform_validation is populated automatically.
-				// Failures are logged, never fail the report save.
-				if s.findingValidatorConfigured() {
-					go s.autoValidateFinding(findingID)
-				}
 			} else if startRetest != nil {
 				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {

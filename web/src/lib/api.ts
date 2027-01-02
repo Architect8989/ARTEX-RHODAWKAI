@@ -96,7 +96,6 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
-  PlatformValidation,
   PoCBundleResponse,
   PromptVar,
   PromptVersion,
@@ -969,9 +968,6 @@ export const api = {
     }
     const r = await apiFetch(`/exploration/findings/export?${p.toString()}`);
     if (!r.ok) {
-      // Keep the machine-readable code: the export lock answers 422 with code
-      // REPORT_NOT_READY (and rejection_reasons in the message context), which
-      // the findings page turns into an actionable notice.
       const { message, code } = await errorInfo(r, t("Export failed: {error}", { error: r.status }));
       throw new ApiError(message, r.status, code);
     }
@@ -992,15 +988,6 @@ export const api = {
   getFinding: (id: string, contextTaskId?: string) =>
     get<Finding>(
       `/exploration/findings/${id}${contextTaskId ? `?context_task=${encodeURIComponent(contextTaskId)}` : ""}`,
-    ),
-  // runFindingValidation triggers the 5-gate platform validator for one finding
-  // (PR15): synchronous — the response carries the fresh verdict and the
-  // report-ready bit. 502 {code:"VALIDATION_FAILED"} when the validator ran and
-  // refused / failed, 503 {code:"VALIDATOR_UNAVAILABLE"} when this deployment
-  // has no validator wired, 404 for an unknown finding id.
-  runFindingValidation: (id: string) =>
-    post<{ finding_id: string; platform_validation: PlatformValidation | null; report_ready: boolean }>(
-      `/exploration/findings/${encodeURIComponent(id)}/validate`,
     ),
   findingTraffic: (id: string, contextTask?: string) =>
     get<FindingTraffic>(

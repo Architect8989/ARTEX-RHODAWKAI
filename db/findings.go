@@ -96,17 +96,7 @@ type DBFinding struct {
 
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
-
-	PlatformValidation  *PlatformValidation // PR16 verdict from the 5-gate non-AI validator; nil = never validated
-	PlatformValidatedAt *time.Time          // when the verdict was persisted
-	CVSSVector          string              // canonical CVSS v3.1 base vector; "" = none (NULL). Score/rating are derived, never stored.
-}
-
-// ReportReady reports whether the finding's platform validation verdict is
-// report-ready (validated_finding + scope_enforced + evidence_linked). A
-// never-validated finding is never ready (fail closed).
-func (f *DBFinding) ReportReady() bool {
-	return f.PlatformValidation.IsReportReady()
+	CVSSVector          string // canonical CVSS v3.1 base vector; "" = none (NULL). Score/rating are derived, never stored.
 }
 
 // Finding triage states (findings.status).
@@ -245,26 +235,7 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
 	       f.counterevidence, f.confidence_rationale, COALESCE(f.cvss_vector, ''),
- (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id),
-	       f.platform_validation, f.platform_validated_at`
-
-// decodePlatformValidationRow decodes the two PR16 columns appended after
-// findingSelectCols. A NULL (or, defensively, an unparsable) verdict yields
-// nil so a corrupted row can never masquerade as report-ready and a storage
-// glitch cannot take the whole findings list down; the strict error path
-// lives in GetFindingPlatformValidation.
-func decodePlatformValidationRow(raw []byte, at sql.NullTime) (*PlatformValidation, *time.Time) {
-	pv, err := parsePlatformValidation(raw)
-	if err != nil {
-		pv = nil
-	}
-	var atPtr *time.Time
-	if at.Valid {
-		t := at.Time
-		atPtr = &t
-	}
-	return pv, atPtr
-}
+ (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
 
 // scanFindings materializes rows selected via findingSelectCols.
 func scanFindings(rows interface {
@@ -276,16 +247,12 @@ func scanFindings(rows interface {
 	for rows.Next() {
 		f := &DBFinding{}
 		var aidsJSON string
-		var pvRaw []byte
-		var pvAt sql.NullTime
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount,
-			&pvRaw, &pvAt); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 		f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
-		f.PlatformValidation, f.PlatformValidatedAt = decodePlatformValidationRow(pvRaw, pvAt)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -762,17 +729,13 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	for rows.Next() {
 		f := &DBFinding{}
 		var aidsJSON string
-		var pvRaw []byte
-		var pvAt sql.NullTime
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount,
-			&pvRaw, &pvAt, &f.Report); err != nil {
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 		f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
-		f.PlatformValidation, f.PlatformValidatedAt = decodePlatformValidationRow(pvRaw, pvAt)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -983,16 +946,13 @@ func (d *DB) GetFindingContext(ctx context.Context, id int64) (*DBFinding, error
 	}
 	f := &DBFinding{}
 	var aidsJSON string
-	var pvRaw []byte
-	var pvAt sql.NullTime
 	err := d.QueryRowContext(ctx, `SELECT `+findingSelectCols+`, COALESCE(f.report, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount,
-		&pvRaw, &pvAt, &f.Report)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -1001,7 +961,6 @@ func (d *DB) GetFindingContext(ctx context.Context, id int64) (*DBFinding, error
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 	f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
-	f.PlatformValidation, f.PlatformValidatedAt = decodePlatformValidationRow(pvRaw, pvAt)
 	return f, nil
 }
 
@@ -1402,14 +1361,6 @@ type FindingQuality struct {
 	Report                string
 	EvidenceVersion       int64
 	ReportEvidenceVersion int64
-
-	PlatformValidation *PlatformValidation // PR16 verdict; nil = never platform-validated
-}
-
-// ReportReady reports whether the finding row behind this quality record is
-// report-ready under the PR16 export lock (fail closed without a verdict).
-func (q FindingQuality) ReportReady() bool {
-	return q.PlatformValidation.IsReportReady()
 }
 
 // ReportStale reports whether the stored report predates the evidence it
@@ -1475,7 +1426,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	}
 	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, COALESCE(cvss_vector,''),
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
-			evidence_version, report_evidence_version, COALESCE(report,''), platform_validation
+			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
@@ -1486,14 +1437,12 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var nid int64
 		var q FindingQuality
 		var aidsJSON string
-		var pvRaw []byte
 		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount, &q.CVSSVector,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
-			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report, &pvRaw); err != nil {
+			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &q.AssetIDs)
-		q.PlatformValidation, _ = decodePlatformValidationRow(pvRaw, sql.NullTime{})
 		out[nid] = q
 	}
 	return out, rows.Err()

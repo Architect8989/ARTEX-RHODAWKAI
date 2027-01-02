@@ -80,7 +80,7 @@ func TestMCPPolicyEndpointAuthAndContract(t *testing.T) {
 	for _, g := range got.GatedTools {
 		gated[g.Tool] = g
 	}
-	for _, want := range []string{"artex_create_task", "artex_start_finding_retest", "rhodawk_validate_finding", "rhodawk_run_verify", "rhodawk_scope_compile"} {
+	for _, want := range []string{"artex_create_task", "artex_start_finding_retest", "rhodawk_run_verify", "rhodawk_scope_compile"} {
 		if _, ok := gated[want]; !ok {
 			t.Errorf("gated_tools missing %q", want)
 		}

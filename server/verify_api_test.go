@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,6 +168,14 @@ func TestVerifyAPIReceiptErrors(t *testing.T) {
 // POST run chaos (real vendored harness) → 200 receipt (passed, zero
 // leakage, hash valid) → GET receipts lists it newest-first → GET by id
 // returns the identical stored receipt. POST run pi likewise.
+// requirePython skips the real-harness tests when python3 is unavailable.
+func requirePython(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("python3 not on PATH: %v", err)
+	}
+}
+
 func TestVerifyAPIRoundTripThroughRealHarnesses(t *testing.T) {
 	requirePython(t)
 	f := newVerifyFixture(t)

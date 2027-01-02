@@ -522,29 +522,6 @@ export interface AuditChainVerify {
   verified_at: string;
 }
 
-// ---- 5-gate platform validation (PR15/PR16) ----
-
-// PlatformValidation mirrors the validator verdict stored on a finding row
-// (db.PlatformValidation, server/finding_validation.go): one run of the 5-gate
-// non-AI validator. status is the overall verdict — "validated_finding" (every
-// gate passed), "rejected" (a gate killed the finding), "needs_evidence" or
-// "scanner_hit" — and gate_verdict is the vendored validator's own verdict
-// ("pass" | "kill" | "downgrade"). rejection_reasons and verifier_trace are
-// always materialized (never null) by the backend.
-export interface PlatformValidation {
-  status: string;
-  gate_verdict: string;
-  technically_confirmed: boolean;
-  chain_required_unproven: boolean;
-  scope_enforced: boolean;
-  evidence_linked: boolean;
-  rejection_reasons: string[];
-  verifier_trace: Record<string, unknown>[];
-  vuln_class?: string;
-  evidence_id?: string;
-  generated_at?: string;
-}
-
 // ---- Verification receipts (PR17) ----
 
 // VerifyReceipt is the structured verdict one chaos / prompt-injection
@@ -775,11 +752,6 @@ export interface Finding {
   verification_note?: string; // why the status was reached; empty when verified
   counterevidence?: string; // what was tested and did not work; optional, omitted when empty
   confidence_rationale?: string; // why the conclusion holds; optional, omitted when empty
-  // PR16 5-gate validator: the verdict of the last non-AI validator run (null =
-  // never validated) and the computed report-ready bit (validated_finding +
-  // scope_enforced + evidence_linked) that also locks finding/report export.
-  platform_validation?: PlatformValidation | null;
-  report_ready?: boolean;
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;

@@ -136,7 +136,7 @@ func printResult(stdout, stderr io.Writer, jsonMode bool, banner string, raw []b
 
 // reportErr prints an apiError/transportError and returns the matching exit
 // code. Structured {"error","code"} messages surface verbatim — a script
-// greps for SCOPE_REQUIRED / REPORT_NOT_READY / SCOPE_COMPILER_TAMPERED and
+// greps for SCOPE_REQUIRED / SCOPE_COMPILER_TAMPERED and
 // the human sees the same line.
 func reportErr(stderr io.Writer, err error) int {
 	var ae *apiError

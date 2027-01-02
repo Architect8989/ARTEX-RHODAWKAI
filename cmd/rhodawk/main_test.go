@@ -4,12 +4,11 @@
 // the request (method, path, body, Authorization header) and replies with the
 // exact JSON shapes the real server answers (server/scope_compile.go,
 // server/server.go, server/budget_gate.go, server/task_egress.go,
-// server/audit_verify.go, server/finding_validation.go, server/verify_api.go,
+// server/audit_verify.go, server/verify_api.go,
 // server/budget_api.go, server/mcp_policy.go, server/version_source.go).
-// The fail-closed verdicts (audit-verify tampered, verify-run failed,
-// validate not report-ready) and the structured {"error","code"} error
-// formatting (SCOPE_REQUIRED, REPORT_NOT_READY, SCOPE_COMPILER_TAMPERED)
-// are pinned here.
+// The fail-closed verdicts (audit-verify tampered, verify-run failed) and
+// the structured {"error","code"} error formatting (SCOPE_REQUIRED,
+// SCOPE_COMPILER_TAMPERED) are pinned here.
 package main
 
 import (
@@ -302,31 +301,6 @@ func TestAuditVerifyZeroEntriesFailsClosed(t *testing.T) {
 	url, _ := fakeServer(t, http.StatusOK, body)
 	code, _, errOut := runAt(t, url, "audit-verify", "T1")
 	require(t, code, 3, errOut, "FAIL")
-}
-
-func TestValidate(t *testing.T) {
-	// findingValidationResponse shape (server/finding_validation.go).
-	body := `{"finding_id":"42","platform_validation":{"overall_verdict":"pass","gates":{"a":true,"b":true}},"report_ready":true}`
-	url, got := fakeServer(t, http.StatusOK, body)
-	code, _, _ := runAt(t, url, "validate", "42")
-	requireCode(t, code, 0)
-	if r := (*got)[0]; r.method != http.MethodPost || r.path != "/api/exploration/findings/42/validate" {
-		t.Fatalf("request = %s %s, want POST /api/exploration/findings/42/validate", r.method, r.path)
-	}
-}
-
-func TestValidateNotReportReadyFailsClosed(t *testing.T) {
-	body := `{"finding_id":"42","platform_validation":{"overall_verdict":"fail","gates":{"a":true,"b":false}},"report_ready":false}`
-	url, _ := fakeServer(t, http.StatusOK, body)
-	code, _, errOut := runAt(t, url, "validate", "42")
-	require(t, code, 3, errOut, "FAIL", "report_ready")
-}
-
-func TestValidate422ReportNotReady(t *testing.T) {
-	// The export-side 422 REPORT_NOT_READY contract — surfaced verbatim.
-	url, _ := fakeServer(t, 422, `{"error":"finding has not cleared the 5-gate validator; run validate first","code":"REPORT_NOT_READY"}`)
-	code, _, errOut := runAt(t, url, "validate", "42")
-	require(t, code, 1, errOut, "REPORT_NOT_READY", "422")
 }
 
 func TestVerifyRun(t *testing.T) {
